@@ -12,7 +12,7 @@ import { extractYoutubeVideoId } from '@/lib/ss-youtube';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
+const UPLOAD_DIR = '/tmp/pulse-uploads';
 
 function parseFilenameMeta(filename: string): { artist: string; title: string } {
   const withoutExt = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ').trim();
@@ -35,7 +35,6 @@ export async function POST(req: NextRequest) {
   try {
     const contentType = req.headers.get('content-type') ?? '';
 
-    // Mode A: Import by direct audio URL (JSON body)
     if (contentType.includes('application/json')) {
       const body = (await req.json()) as {
         audioUrl?: string;
@@ -50,7 +49,6 @@ export async function POST(req: NextRequest) {
       const audioUrl = (body.audioUrl ?? '').trim();
       const ytVid = extractYoutubeVideoId(audioUrl);
 
-      // If user pasted a YouTube or ssyoutube link, automatically convert via `ss` & download real audio into app!
       if (ytVid) {
         const extracted = await extractFullTrackViaSsYoutube(audioUrl);
         if (!extracted) {
@@ -137,7 +135,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ track: mapUploadedRow(inserted) });
     }
 
-    // Mode B: Multipart audio file upload from phone / computer
     const form = await req.formData();
     const file = form.get('file');
     if (!(file instanceof File) || file.size === 0) {
@@ -178,7 +175,6 @@ export async function POST(req: NextRequest) {
       })
       .returning();
 
-    // If uploaded specifically to attach a full studio file to an existing catalog track:
     if (attachToTrackId) {
       await invalidateCachedAudio(attachToTrackId);
       const origin = req.nextUrl.origin;
@@ -209,17 +205,15 @@ export async function DELETE(req: NextRequest) {
   const raw = (req.nextUrl.searchParams.get('id') ?? '').replace(/^up_/, '');
   const numId = Number(raw);
   if (!Number.isInteger(numId) || numId <= 0) {
-    return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
+    return NextResponse.json({ error: 'Некорректный ID' }, { status: 400 });
   }
-  try {
-    const rows = await db.select().from(uploadedTracks).where(eq(uploadedTracks.id, numId)).limit(1);
-    if (rows[0] && !/^https?:\/\//i.test(rows[0].fileName)) {
-      const fullPath = path.join(UPLOAD_DIR, path.basename(rows[0].fileName));
-      await unlink(fullPath).catch(() => {});
-    }
+  const rows = await db.select().from(uploadedTracks).where(eq(uploadedTracks.id, numId)).limit(1);
+  const row = rows[0];
+  if (row) {
     await db.delete(uploadedTracks).where(eq(uploadedTracks.id, numId));
-    return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ error: 'Delete failed' }, { status: 500 });
+    if (!/^https?:\/\//i.test(row.fileName)) {
+      await unlink(path.join(UPLOAD_DIR, path.basename(row.fileName))).catch(() => {});
+    }
   }
+  return NextResponse.json({ ok: true });
 }
