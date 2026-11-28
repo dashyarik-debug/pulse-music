@@ -199,6 +199,11 @@ type PlayerState = {
   videoViewMode: VideoViewMode;
   playbackError: string | null;
   streamNonce: number;
+  /** Direct audio URL resolved client-side (Piped / Invidious / Audius) — bypasses blocked Vercel IP */
+  clientAudioUrl: string | null;
+  clientAudioDuration: number;
+  clientAudioSource: string | null;
+  clientResolving: boolean;
   /** Consecutive auto-skips caused by unplayable tracks (resets on successful playback) */
   autoSkipCount: number;
   dlProgress: Record<string, number>;
@@ -274,6 +279,10 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     videoViewMode: 'cover',
     playbackError: null,
     streamNonce: 0,
+    clientAudioUrl: null,
+    clientAudioDuration: 0,
+    clientAudioSource: null,
+    clientResolving: false,
     autoSkipCount: 0,
     dlProgress: {},
     dlErrors: {},
@@ -490,6 +499,11 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     },
 
     setResolvingFull: (v) => set({ resolvingFull: v }),
+    setClientResolving: (v) => set({ clientResolving: v }),
+    setClientAudioResult: (url: string | null, duration: number, source: string | null) =>
+      set({ clientAudioUrl: url, clientAudioDuration: duration, clientAudioSource: source }),
+    clearClientAudio: () =>
+      set({ clientAudioUrl: null, clientAudioDuration: 0, clientAudioSource: null, clientResolving: false }),
     setVideoViewMode: (mode) => set({ videoViewMode: mode }),
     setPlaybackError: (msg) => set({ playbackError: msg }),
     resetAutoSkip: () => set({ autoSkipCount: 0 }),
