@@ -224,7 +224,6 @@ type PlayerState = {
   setYoutubeResolution: (candidates: string[]) => void;
   tryNextYoutubeCandidate: () => string | null;
   setResolvingFull: (v: boolean) => void;
-  setClientResolving: (v: boolean) => void;
   setClientAudioResult: (url: string | null, duration: number, source: string | null) => void;
   clearClientAudio: () => void;
   setVideoViewMode: (mode: VideoViewMode) => void;
