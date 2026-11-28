@@ -224,8 +224,8 @@ type PlayerState = {
   setYoutubeResolution: (candidates: string[]) => void;
   tryNextYoutubeCandidate: () => string | null;
   setResolvingFull: (v: boolean) => void;
-  setClientAudioResult: (url: string | null, duration: number, source: string | null) => void;
-  clearClientAudio: () => void;
+
+  
   setVideoViewMode: (mode: VideoViewMode) => void;
   setPlaybackError: (msg: string | null) => void;
   resetAutoSkip: () => void;
@@ -276,9 +276,9 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     videoViewMode: 'cover',
     playbackError: null,
     streamNonce: 0,
-    clientAudioUrl: null,
-    clientAudioDuration: 0,
-    clientAudioSource: null,
+    
+    
+    
     autoSkipCount: 0,
     dlProgress: {},
     dlErrors: {},
