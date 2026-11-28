@@ -496,10 +496,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
 
     setResolvingFull: (v) => set({ resolvingFull: v }),
     
-    setClientAudioResult: (url: string | null, duration: number, source: string | null) =>
-      set({/* audio fields removed */}),
-    clearClientAudio: () =>
-      set({ clientAudioDuration: 0 }),
+    
     setVideoViewMode: (mode) => set({ videoViewMode: mode }),
     setPlaybackError: (msg) => set({ playbackError: msg }),
     resetAutoSkip: () => set({ autoSkipCount: 0 }),
