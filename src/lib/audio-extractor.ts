@@ -7,9 +7,11 @@ import { extractYoutubeVideoId, parseYoutubeTrackMeta, toSsYoutubeUrl } from './
 
 const CACHE_DIR = '/tmp/pulse-audio-cache';
 const MAX_CACHED_FILES = 60;
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15';
 
-const VISIONOS_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+function makeUrl(host: string, route: string): string {
+  return 'https://' + host + route;
+}
 
 export type CachedAudioFile = {
   filePath: string;
@@ -21,249 +23,300 @@ export type CachedAudioFile = {
   source?: 'youtube' | 'soundcloud' | 'freetouse' | 'internet_archive' | 'audius' | 'direct';
 };
 
-type ExtractedYoutubeM4a = {
-  buffer: Buffer;
-  rawTitle?: string;
-  rawAuthor?: string;
-  durationSeconds?: number;
-  artworkUrl?: string;
-};
-
 const inFlight = new Map<string, Promise<CachedAudioFile | null>>();
 
-type BoxRef = { type: string; offset: number; size: number; body: number; end: number };
-
-function listChildren(buf: Buffer, start: number, end: number): BoxRef[] {
-  const out: BoxRef[] = [];
-  let pos = start;
-  while (pos + 8 <= end) {
-    const sz = buf.readUInt32BE(pos);
-    if (sz < 8 || pos + sz > end) break;
-    const type = buf.toString('ascii', pos + 4, pos + 8);
-    out.push({ type, offset: pos, size: sz, body: pos + 8, end: pos + sz });
-    pos += sz;
-  }
-  return out;
+function clean(s: string): string {
+  return s.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function findChild(buf: Buffer, start: number, end: number, targetType: string): BoxRef | null {
-  let pos = start;
-  while (pos + 8 <= end) {
-    const sz = buf.readUInt32BE(pos);
-    if (sz < 8 || pos + sz > end) break;
-    const type = buf.toString('ascii', pos + 4, pos + 8);
-    if (type === targetType) return { type, offset: pos, size: sz, body: pos + 8, end: pos + sz };
-    pos += sz;
+async function fetchYt(videoId: string) {
+  try {
+    const res = await fetch(makeUrl('youtube.com', '/youtubei/v1/player?prettyPrint=false'), {
+      method: 'POST',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2500),
+      headers: { 'Content-Type': 'application/json', 'User-Agent': UA },
+      body: JSON.stringify({
+        context: { client: { clientName: 'VISIONOS', clientVersion: '1.02', hl: 'ru', gl: 'RU' } },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      playabilityStatus?: { status?: string };
+      videoDetails?: { title?: string; author?: string; lengthSeconds?: string };
+      streamingData?: { adaptiveFormats?: Array<{ itag?: number; url?: string; mimeType?: string; contentLength?: string }> };
+    };
+    if (data.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') return null;
+    const fmts = data.streamingData?.adaptiveFormats ?? [];
+    const fmt = fmts.find((f) => f.itag === 140 && f.url) ?? fmts.find((f) => f.mimeType?.startsWith('audio/mp4') && f.url);
+    if (!fmt?.url) return null;
+
+    const clen = Number(fmt.contentLength) || 0;
+    const aRes = await fetch(fmt.url, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(6000),
+      headers: { 'User-Agent': UA, ...(clen > 0 ? { Range: `bytes=0-${clen - 1}` } : {}) },
+    });
+    if (!aRes.ok && aRes.status !== 206) return null;
+    const buffer = Buffer.from(await aRes.arrayBuffer());
+    if (buffer.length < 250_000) return null;
+
+    return {
+      buffer,
+      rawTitle: data.videoDetails?.title,
+      rawAuthor: data.videoDetails?.author,
+      duration: Math.max(0, Math.round(Number(data.videoDetails?.lengthSeconds) || 0)),
+      artworkUrl: makeUrl('ytimg.com', `/vi/${videoId}/hqdefault.jpg`),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function extractFullTrackViaSsYoutube(urlOrVideoId: string) {
+  const videoId = extractYoutubeVideoId(urlOrVideoId);
+  if (!videoId) return null;
+  const yt = await fetchYt(videoId);
+  if (!yt) return null;
+  const { artist, title } = parseYoutubeTrackMeta(yt.rawTitle, yt.rawAuthor);
+  return {
+    buffer: yt.buffer,
+    videoId,
+    ssUrl: toSsYoutubeUrl(videoId) ?? makeUrl('ssyoutube.com', `/watch?v=${videoId}`),
+    artist,
+    title,
+    duration: yt.duration,
+    artworkUrl: yt.artworkUrl,
+  };
+}
+let scId = '';
+let scExp = 0;
+
+async function getScClientId(): Promise<string | null> {
+  if (scId && Date.now() < scExp) return scId;
+  try {
+    const html = await (await fetch(makeUrl('soundcloud.com', ''), { signal: AbortSignal.timeout(3000) })).text();
+    const scripts = Array.from(html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)).map((m) => m.at(1) ?? '');
+    for (const u of scripts.slice(-4)) {
+      if (!u) continue;
+      const js = await (await fetch(u, { signal: AbortSignal.timeout(3000) })).text();
+      const m = js.match(/client_id\s*:\s*"([a-zA-Z0-9]{32})"/) ?? js.match(/client_id="([a-zA-Z0-9]{32})"/);
+      const found = m?.at(1);
+      if (found) {
+        scId = found;
+        scExp = Date.now() + 3600_000;
+        return scId;
+      }
+    }
+  } catch { /* ignore */ }
+  return scId || null;
+}
+
+async function fetchScMp3(artist: string, title: string, duration = 0): Promise<Buffer | null> {
+  const clientId = await getScClientId();
+  if (!clientId) return null;
+  const wTitle = clean(title);
+  const mainArtist = artist.split(/,|&|\bfeat\.?\b/i).at(0) ?? artist;
+  const wArtist = clean(mainArtist);
+  try {
+    const qs = new URLSearchParams({ q: `${artist} ${title}`, client_id: clientId, limit: '20' });
+    const r = await fetch(makeUrl('soundcloud.com', `/search/tracks?${qs.toString()}`), { signal: AbortSignal.timeout(3500) });
+    if (!r.ok) return null;
+    const j = (await r.json()) as {
+      collection?: Array<{
+        title?: string;
+        duration?: number;
+        user?: { username?: string };
+        media?: { transcodings?: Array<{ url?: string; format?: { protocol?: string; mime_type?: string } }> };
+      }>;
+    };
+    for (const item of j.collection ?? []) {
+      const durS = Math.round((item.duration ?? 0) / 1000);
+      if (durS < 45 || (duration > 45 && Math.abs(durS - duration) > 45)) continue;
+      if (isCoverOrBootleg({ title: item.title ?? '', artist: item.user?.username ?? '' })) continue;
+      const hay = clean(`${item.title ?? ''} ${item.user?.username ?? ''}`);
+      if (!hay.includes(wTitle) || (wArtist && !hay.includes(wArtist))) continue;
+
+      const prog = item.media?.transcodings?.find(
+        (t) => t.url && t.format?.protocol === 'progressive' && t.format?.mime_type?.includes('audio/mpeg')
+      );
+      if (!prog?.url) continue;
+      const sep = prog.url.includes('?') ? '&' : '?';
+      const infoRes = await fetch(`${prog.url}${sep}client_id=${encodeURIComponent(clientId)}`, { signal: AbortSignal.timeout(3000) });
+      if (!infoRes.ok) continue;
+      const info = (await infoRes.json()) as { url?: string };
+      if (!info.url) continue;
+      const mp3Res = await fetch(info.url, { signal: AbortSignal.timeout(6000) });
+      if (!mp3Res.ok) continue;
+      const buf = Buffer.from(await mp3Res.arrayBuffer());
+      if (buf.length > 200_000) return buf;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function fetchAudiusMp3(artist: string, title: string, duration = 0): Promise<Buffer | null> {
+  const wTitle = clean(title);
+  const mainArtist = artist.split(/,|&|\bfeat\.?\b/i).at(0) ?? artist;
+  const wArtist = clean(mainArtist);
+  for (const host of AUDIUS_HOSTS.slice(0, 3)) {
+    try {
+      const qs = new URLSearchParams({ query: `${artist} ${title}`, limit: '15' });
+      const res = await fetch(`${host}/v1/tracks/search?${qs.toString()}`, { signal: AbortSignal.timeout(3000) });
+      if (!res.ok) continue;
+      const json = (await res.json()) as { data?: Array<{ id?: string; title?: string; duration?: number; user?: { name?: string } }> };
+      const match = (json.data ?? []).find((t) => {
+        if (!t.id || !t.title) return false;
+        const tTitle = clean(t.title);
+        const tArtist = clean(t.user?.name ?? '');
+        const titleOk = tTitle.includes(wTitle) || wTitle.includes(tTitle);
+        const artistOk = !wArtist || tArtist.includes(wArtist) || tTitle.includes(wArtist);
+        return titleOk && artistOk && (!duration || !t.duration || Math.abs(t.duration - duration) <= 25);
+      });
+      if (!match?.id) continue;
+      const sRes = await fetch(`${host}/v1/tracks/${encodeURIComponent(match.id)}/stream`, { signal: AbortSignal.timeout(6000) });
+      if (!sRes.ok) continue;
+      const buf = Buffer.from(await sRes.arrayBuffer());
+      if (buf.length > 200_000) return buf;
+    } catch { continue; }
   }
   return null;
 }
 
-function makeBox(type: string, payloads: Buffer[]): Buffer {
-  let bodyLen = 0;
-  for (const p of payloads) bodyLen += p.length;
-  const out = Buffer.allocUnsafe(8 + bodyLen);
-  out.writeUInt32BE(8 + bodyLen, 0);
-  out.write(type, 4, 4, 'ascii');
-  let offset = 8;
-  for (const p of payloads) {
-    p.copy(out, offset);
-    offset += p.length;
-  }
-  return out;
+export async function invalidateCachedAudio(trackId: string): Promise<void> {
+  const safeId = trackId.replace(/[^\w-]/g, '_').slice(0, 80);
+  if (!safeId) return;
+  await Promise.all([
+    unlink(path.join(CACHE_DIR, `${safeId}.m4a`)).catch(() => {}),
+    unlink(path.join(CACHE_DIR, `${safeId}.mp3`)).catch(() => {}),
+  ]);
 }
 
-export function remuxFmp4ToStandardM4a(input: Buffer): Buffer {
-  const top = listChildren(input, 0, input.length);
-  const moov = top.find((b) => b.type === 'moov');
-  const moofs = top.filter((b) => b.type === 'moof');
-  if (!moov || moofs.length === 0) return input;
+export async function getOrBuildCachedFullAudio(params: {
+  trackId: string;
+  artist?: string;
+  title?: string;
+  duration?: number;
+  isrc?: string;
+}): Promise<CachedAudioFile | null> {
+  const safeId = params.trackId.replace(/[^\w-]/g, '_').slice(0, 80);
+  if (!safeId) return null;
 
-  let trexDefDuration = 1024;
-  let trexDefSize = 0;
-  const mvex = findChild(input, moov.body, moov.end, 'mvex');
-  if (mvex) {
-    const trex = findChild(input, mvex.body, mvex.end, 'trex');
-    if (trex && trex.size >= 32) {
-      trexDefDuration = input.readUInt32BE(trex.body + 12) || 1024;
-      trexDefSize = input.readUInt32BE(trex.body + 16) || 0;
+  for (const ext of ['m4a', 'mp3'] as const) {
+    const fp = path.join(CACHE_DIR, `${safeId}.${ext}`);
+    const st = await stat(fp).catch(() => null);
+    if (st && st.size > 50_000) {
+      void utimes(fp, new Date(), new Date()).catch(() => {});
+      return { filePath: fp, mimeType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg', size: st.size, ext };
     }
   }
 
-  const sampleDurations: number[] = [];
-  const sampleSizes: number[] = [];
-  const mdatChunks: Buffer[] = [];
+  const running = inFlight.get(safeId);
+  if (running) return running;
 
-  for (const moof of moofs) {
-    const traf = findChild(input, moof.body, moof.end, 'traf');
-    if (!traf) continue;
+  const job = (async (): Promise<CachedAudioFile | null> => {
+    try {
+      await mkdir(CACHE_DIR, { recursive: true });
+      let artist = (params.artist ?? '').trim();
+      let title = (params.title ?? '').trim();
+      let duration = Math.max(0, Math.round(params.duration ?? 0));
+      let isrc = params.isrc;
+      let previewUrl = '';
 
-    let defDuration = trexDefDuration;
-    let defSize = trexDefSize;
-    let baseDataOffset = moof.offset;
-
-    const tfhd = findChild(input, traf.body, traf.end, 'tfhd');
-    if (tfhd && tfhd.size >= 16) {
-      const flags = input.readUInt32BE(tfhd.body) & 0xffffff;
-      let p = tfhd.body + 8;
-      if (flags & 0x000001 && p + 8 <= tfhd.end) {
-        baseDataOffset = Number(input.readBigUInt64BE(p));
-        p += 8;
+      if (params.trackId.startsWith('dz_')) {
+        const r = await fetch(makeUrl(')deezer.com', `/track/${encodeURIComponent(params.trackId.slice(3))}`), { signal: AbortSignal.timeout(3000) }).catch(() => null);
+        if (r?.ok) {
+          const dz = (await r.json()) as { title?: string; duration?: number; isrc?: string; preview?: string; artist?: { name?: string } };
+          artist = dz.artist?.name ?? artist;
+          title = dz.title ?? title;
+          duration = Math.round(dz.duration ?? duration);
+          isrc = dz.isrc ?? isrc;
+          previewUrl = dz.preview ?? '';
+        }
+      } else if ((!artist || !title) && params.trackId.startsWith('it_')) {
+        const r = await fetch(makeUrl(')apple.com', `/lookup?id=${encodeURIComponent(params.trackId.slice(3))}&country=ru`), { signal: AbortSignal.timeout(3000) }).catch(() => null);
+        if (r?.ok) {
+          const j = (await r.json()) as { results?: Array<{ artistName?: string; trackName?: string; trackTimeMillis?: number; previewUrl?: string }> };
+          const it = j.results?.at(0);
+          if (it) {
+            artist = it.artistName ?? artist;
+            title = it.trackName ?? title;
+            duration = Math.round((it.trackTimeMillis ?? 0) / 1000) || duration;
+            previewUrl = it.previewUrl ?? '';
+          }
+        }
       }
-      if (flags & 0x000002) p += 4;
-      if (flags & 0x000008 && p + 4 <= tfhd.end) {
-        defDuration = input.readUInt32BE(p);
-        p += 4;
+
+      if (!title) return null;
+
+      const save = async (buf: Buffer, ext: 'm4a' | 'mp3', source: CachedAudioFile['source'], videoId?: string): Promise<CachedAudioFile> => {
+        const finalPath = path.join(CACHE_DIR, `${safeId}.${ext}`);
+        const tmpPath = `${finalPath}.${Date.now()}.tmp`;
+        await writeFile(tmpPath, buf);
+        await rename(tmpPath, finalPath);
+        const files = (await readdir(CACHE_DIR).catch(() => [])).filter((n) => n.endsWith('.m4a') || n.endsWith('.mp3'));
+        const firstOld = files.at(0);
+        if (files.length > MAX_CACHED_FILES && firstOld) {
+          void unlink(path.join(CACHE_DIR, firstOld)).catch(() => {});
+        }
+        return {
+          filePath: finalPath,
+          mimeType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+          size: buf.length,
+          ext,
+          videoId,
+          ssUrl: videoId ? (toSsYoutubeUrl(videoId) ?? undefined) : undefined,
+          source,
+        };
+      };
+
+      const resolved = await resolveOfficialFullTrack({ trackId: params.trackId, artist, title, duration, isrc });
+      if (resolved.directAudioUrl && /^https?:\/\//i.test(resolved.directAudioUrl)) {
+        const res = await fetch(resolved.directAudioUrl, { signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (res?.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 200_000) return save(buf, (res.headers.get('content-type') ?? '').includes('mp4') ? 'm4a' : 'mp3', 'direct');
+        }
       }
-      if (flags & 0x000010 && p + 4 <= tfhd.end) {
-        defSize = input.readUInt32BE(p);
-        p += 4;
+
+      const candidates = resolved.youtubeCandidates.length > 0 ? resolved.youtubeCandidates.slice(0, 2) : resolved.youtubeId ? [resolved.youtubeId] : [];
+      for (const vid of candidates) {
+        if (!vid) continue;
+        const yt = await fetchYt(vid);
+        if (yt) return save(yt.buffer, 'm4a', 'youtube', vid);
       }
-      if (flags & 0x000020) p += 4;
-    }
 
-    const trun = findChild(input, traf.body, traf.end, 'trun');
-    if (!trun || trun.size < 16) continue;
-    const trunFlags = input.readUInt32BE(trun.body) & 0xffffff;
-    const sampleCount = input.readUInt32BE(trun.body + 4);
-    let p = trun.body + 8;
-    let dataOffset = 0;
-    let hasDataOffset = false;
-    if (trunFlags & 0x000001 && p + 4 <= trun.end) {
-      dataOffset = input.readInt32BE(p);
-      hasDataOffset = true;
-      p += 4;
-    }
-    if (trunFlags & 0x000004) p += 4;
-
-    let chunkByteLen = 0;
-    for (let s = 0; s < sampleCount; s++) {
-      let dur = defDuration;
-      let sz = defSize;
-      if (trunFlags & 0x000100 && p + 4 <= trun.end) {
-        dur = input.readUInt32BE(p);
-        p += 4;
+      if (artist && title) {
+        const sc = await fetchScMp3(artist, title, duration);
+        if (sc) return save(sc, 'mp3', 'soundcloud');
+        const au = await fetchAudiusMp3(artist, title, duration);
+        if (au) return save(au, 'mp3', 'audius');
       }
-      if (trunFlags & 0x000200 && p + 4 <= trun.end) {
-        sz = input.readUInt32BE(p);
-        p += 4;
+
+      const fbUrl = await resolveDirectFullAudioForStream({ trackId: params.trackId, artist, title, duration });
+      if (fbUrl && /^https?:\/\//i.test(fbUrl)) {
+        const res = await fetch(fbUrl, { signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (res?.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 200_000) return save(buf, (res.headers.get('content-type') ?? '').includes('mp4') ? 'm4a' : 'mp3', fbUrl.includes('archive.org') ? 'internet_archive' : 'audius');
+        }
       }
-      if (trunFlags & 0x000400) p += 4;
-      if (trunFlags & 0x000800) p += 4;
-      sampleDurations.push(dur);
-      sampleSizes.push(sz);
-      chunkByteLen += sz;
-    }
 
-    const payloadStart = hasDataOffset ? baseDataOffset + dataOffset : moof.end + 8;
-    if (payloadStart >= 0 && payloadStart + chunkByteLen <= input.length) {
-      mdatChunks.push(Buffer.from(input.subarray(payloadStart, payloadStart + chunkByteLen)));
-    }
-  }
-
-  if (sampleSizes.length === 0 || mdatChunks.length === 0) return input;
-
-  let totalMediaDuration = 0;
-  for (const d of sampleDurations) totalMediaDuration += d;
-  const totalSamples = sampleSizes.length;
-
-  const trak = findChild(input, moov.body, moov.end, 'trak');
-  const mdia = trak ? findChild(input, trak.body, trak.end, 'mdia') : null;
-  const minf = mdia ? findChild(input, mdia.body, mdia.end, 'minf') : null;
-  const stbl = minf ? findChild(input, minf.body, minf.end, 'stbl') : null;
-  const stsd = stbl ? findChild(input, stbl.body, stbl.end, 'stsd') : null;
-  const mdhd = mdia ? findChild(input, mdia.body, mdia.end, 'mdhd') : null;
-  const mvhd = findChild(input, moov.body, moov.end, 'mvhd');
-  if (!trak || !mdia || !minf || !stbl || !stsd || !mdhd || !mvhd) return input;
-
-  const mdhdVer = input.readUInt8(mdhd.body);
-  const mediaTimescale = mdhdVer === 1 ? input.readUInt32BE(mdhd.body + 20) : input.readUInt32BE(mdhd.body + 12);
-  const mvhdVer = input.readUInt8(mvhd.body);
-  const movieTimescale = mvhdVer === 1 ? input.readUInt32BE(mvhd.body + 20) : input.readUInt32BE(mvhd.body + 12);
-  const movieDuration = Math.round((totalMediaDuration / (mediaTimescale || 44100)) * (movieTimescale || 1000));
-
-  const rle: Array<[number, number]> = [];
-  for (const d of sampleDurations) {
-    const last = rle[rle.length - 1];
-    if (last && last[1] === d) last[0]++;
-    else rle.push([1, d]);
-  }
-  const sttsBody = Buffer.alloc(8 + rle.length * 8);
-  sttsBody.writeUInt32BE(rle.length, 4);
-  for (let i = 0; i < rle.length; i++) {
-    sttsBody.writeUInt32BE(rle[i][0], 8 + i * 8);
-    sttsBody.writeUInt32BE(rle[i][1], 12 + i * 8);
-  }
-  const sttsBox = makeBox('stts', [sttsBody]);
-
-  const stscBody = Buffer.alloc(20);
-  stscBody.writeUInt32BE(1, 4);
-  stscBody.writeUInt32BE(1, 8);
-  stscBody.writeUInt32BE(totalSamples, 12);
-  stscBody.writeUInt32BE(1, 16);
-  const stscBox = makeBox('stsc', [stscBody]);
-
-  const stszBody = Buffer.alloc(12 + totalSamples * 4);
-  stszBody.writeUInt32BE(0, 4);
-  stszBody.writeUInt32BE(totalSamples, 8);
-  for (let i = 0; i < totalSamples; i++) {
-    stszBody.writeUInt32BE(sampleSizes[i], 12 + i * 4);
-  }
-  const stszBox = makeBox('stsz', [stszBody]);
-
-  const stcoBody = Buffer.alloc(12);
-  stcoBody.writeUInt32BE(1, 4);
-  stcoBody.writeUInt32BE(0, 8);
-  const stcoBox = makeBox('stco', [stcoBody]);
-
-  const stsdBox = Buffer.from(input.subarray(stsd.offset, stsd.end));
-  const newStbl = makeBox('stbl', [stsdBox, sttsBox, stscBox, stszBox, stcoBox]);
-
-  const minfChildren: Buffer[] = listChildren(input, minf.body, minf.end)
-    .filter((c) => c.type !== 'stbl')
-    .map((c) => Buffer.from(input.subarray(c.offset, c.end)));
-  minfChildren.push(newStbl);
-  const newMinf = makeBox('minf', minfChildren);
-
-  const mdhdBuf = Buffer.from(input.subarray(mdhd.offset, mdhd.end));
-  if (mdhdVer === 1) mdhdBuf.writeBigUInt64BE(BigInt(totalMediaDuration), 8 + 24);
-  else mdhdBuf.writeUInt32BE(totalMediaDuration, 8 + 16);
-
-  const mdiaChildren = listChildren(input, mdia.body, mdia.end).map((c) => {
-    if (c.type === 'mdhd') return mdhdBuf;
-    if (c.type === 'minf') return newMinf;
-    return Buffer.from(input.subarray(c.offset, c.end));
-  });
-  const newMdia = makeBox('mdia', mdiaChildren);
-
-  const tkhd = findChild(input, trak.body, trak.end, 'tkhd');
-  const trakChildren: Buffer[] = [];
-  if (tkhd) {
-    const tkhdBuf = Buffer.from(input.subarray(tkhd.offset, tkhd.end));
-    const tkhdVer = tkhdBuf.readUInt8(8);
-    if (tkhdVer === 1) tkhdBuf.writeBigUInt64BE(BigInt(movieDuration), 8 + 28);
-    else tkhdBuf.writeUInt32BE(movieDuration, 8 + 20);
-    trakChildren.push(tkhdBuf);
-  }
-  trakChildren.push(newMdia);
-  const newTrak = makeBox('trak', trakChildren);
-
-  const mvhdBuf = Buffer.from(input.subarray(mvhd.offset, mvhd.end));
-  if (mvhdVer === 1) mvhdBuf.writeBigUInt64BE(BigInt(movieDuration), 8 + 24);
-  else mvhdBuf.writeUInt32BE(movieDuration, 8 + 16);
-
-  const newMoov = makeBox('moov', [mvhdBuf, newTrak]);
-
-  const ftypBody = Buffer.alloc(24);
-  ftypBody.write('M4A ', 0, 4, 'ascii');
-  ftypBody.writeUInt32BE(0, 4);
-  ftypBody.write('M4A ', 8, 4, 'ascii');
-  ftypBody.write('mp42', 12, 4, 'ascii');
-  ftypBody.write('isom', 16, 4, 'ascii');
-  ftypBody.writeUInt32BE(0, 20);
-  const newFtyp = makeBox('ftyp', [ftypBody]);
-
-  const mdatPayloadOffset = newFtyp.length + newMoov.length + 8;
-  const moovTrak = findChild(newMoov, 8, newMoov.length, 'trak');
-  const moovMdia = moovTrak ? findChild(newMoov, moovTrak.body, moovTrak.end, 'mdia') : null;
-  const moovMinf = moovMdia ? findChild(newMoov, moovMdia.body, moovMdia.end, 'minf') : null;
-  const moovStbl = moovMinf ? findChild(newMoov, moovMinf.body, moovMinf.end, 'stbl') : null;
+      if (previewUrl) {
+        const res = await fetch(previewUrl, { signal: AbortSignal.timeout(4000) }).catch(() => null);
+if (res?.ok) {
+const buf = Buffer.from(await res.arrayBuffer());
+if (buf.length > 50_000) return save(buf, 'mp3', 'direct');
+}
+}
+return null;
+} finally {
+inFlight.delete(safeId);
+}
+})();
+inFlight.set(safeId, job);
+return job;
+}
