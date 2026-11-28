@@ -28,6 +28,8 @@ export type Track = {
   versionLabel?: string | null;
   /** Optional direct full-length audio URL linked to this track */
   directAudioUrl?: string;
+  /** Official 30-second preview MP3 URL (Deezer / iTunes) — last-resort fallback when no full-length source exists. */
+  previewUrl?: string;
   /** Raw upstream stream URL for radio stations */
   radioStreamUrl?: string;
 };

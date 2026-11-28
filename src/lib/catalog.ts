@@ -147,6 +147,7 @@ type DeezerTrack = {
   rank?: number;
   isrc?: string;
   explicit_lyrics?: boolean;
+  preview?: string; // official 30-second MP3 preview URL
   artist?: { id?: number; name?: string; picture_medium?: string; picture_xl?: string };
   album?: { id?: number; title?: string; cover_medium?: string; cover_big?: string; cover_xl?: string };
 };
@@ -195,6 +196,7 @@ export function mapDeezerTrack(
     explicit: t.explicit_lyrics,
     source: 'deezer',
     isFullAudio: false,
+    previewUrl: t.preview ?? undefined,
   };
 }
 
@@ -219,6 +221,7 @@ type ItunesTrack = {
   trackTimeMillis?: number;
   primaryGenreName?: string;
   trackExplicitness?: string;
+  previewUrl?: string; // official 30-second preview URL
 };
 
 function mapItunesTrack(t: ItunesTrack): Track {
@@ -236,6 +239,7 @@ function mapItunesTrack(t: ItunesTrack): Track {
     explicit: t.trackExplicitness === 'explicit',
     source: 'itunes',
     isFullAudio: false,
+    previewUrl: t.previewUrl ?? undefined,
   };
 }
 
@@ -1168,4 +1172,109 @@ export async function resolveDirectFullAudioForStream(params: {
   }
 
   return null;
+}
+
+/**
+ * Resolves an official 30-second preview MP3 URL from Deezer or iTunes.
+ * Used as the absolute last resort when no full-length source exists,
+ * so the user hears a clip of the correct track instead of a wrong track or 404.
+ */
+export async function resolveOfficialPreview(params: {
+  trackId: string;
+  artist?: string;
+  title?: string;
+  duration?: number;
+  isrc?: string;
+}): Promise<{ previewUrl: string | null; source: 'deezer' | 'itunes' | null }> {
+  const { trackId, artist = '', title = '', duration = 0, isrc } = params;
+
+  // Try Deezer preview first (public API, no key required)
+  if (trackId.startsWith('dz_')) {
+    try {
+      const dz = await deezerFetch<DeezerTrack>(`/track/${encodeURIComponent(trackId.slice(3))}`, 3600);
+      if (dz?.preview) {
+        return { previewUrl: dz.preview, source: 'deezer' };
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Try iTunes preview
+  if (trackId.startsWith('it_')) {
+    try {
+      const res = await fetch(
+        `https://itunes.apple.com/lookup?id=${encodeURIComponent(trackId.slice(3))}&country=ru`,
+        { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { results?: ItunesTrack[] };
+        const it = json.results?.[0];
+        if (it?.previewUrl) {
+          return { previewUrl: it.previewUrl, source: 'itunes' };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Fallback: search Deezer by artist + title
+  if (artist && title) {
+    try {
+      const res = await deezerFetch<{ data?: DeezerTrack[] }>(
+        `/search?q=${encodeURIComponent(`${artist} ${title}`)}&limit=5`,
+        180
+      );
+      const exact = res.data?.find((t) => {
+        const tNorm = norm(t.title ?? '');
+        const aNorm = norm(t.artist?.name ?? '');
+        const qTitle = norm(title);
+        const qArtist = norm(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
+        return (
+          tNorm === qTitle ||
+          tNorm.includes(qArtist) ||
+          (qArtist.length >= 3 && aNorm.includes(qArtist))
+        );
+      });
+      if (exact?.preview) {
+        return { previewUrl: exact.preview, source: 'deezer' };
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Fallback: search iTunes by artist + title
+  if (artist && title) {
+    try {
+      const searchParams = new URLSearchParams({
+        term: `${artist} ${title}`,
+        country: 'ru',
+        entity: 'song',
+        limit: '5',
+      });
+      const res = await fetch(`https://itunes.apple.com/search?${searchParams.toString()}`, {
+        next: { revalidate: 180 },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { results?: ItunesTrack[] };
+        const exact = json.results?.find((it) => {
+          const tNorm = norm(it.trackName ?? '');
+          const aNorm = norm(it.artistName ?? '');
+          const qTitle = norm(title);
+          const qArtist = norm(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
+          return tNorm === qTitle || (qArtist.length >= 3 && aNorm.includes(qArtist));
+        });
+        if (exact?.previewUrl) {
+          return { previewUrl: exact.previewUrl, source: 'itunes' };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return { previewUrl: null, source: null };
 }

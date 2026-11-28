@@ -1,7 +1,12 @@
 import 'server-only';
 import { mkdir, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isCoverOrBootleg, resolveDirectFullAudioForStream, resolveOfficialFullTrack } from './catalog';
+import {
+  isCoverOrBootleg,
+  resolveDirectFullAudioForStream,
+  resolveOfficialFullTrack,
+  resolveOfficialPreview,
+} from './catalog';
 import { extractYoutubeVideoId, parseYoutubeTrackMeta, toSsYoutubeUrl } from './ss-youtube';
 
 const CACHE_DIR = '/tmp/pulse-audio-cache';
@@ -17,7 +22,7 @@ export type CachedAudioFile = {
   ext: 'm4a' | 'mp3';
   videoId?: string;
   ssUrl?: string;
-  source?: 'youtube' | 'soundcloud' | 'freetouse' | 'internet_archive' | 'audius' | 'direct';
+  source?: 'youtube' | 'soundcloud' | 'freetouse' | 'internet_archive' | 'audius' | 'direct' | 'deezer_preview' | 'itunes_preview';
 };
 
 type ExtractedYoutubeM4a = {
@@ -614,13 +619,23 @@ async function fetchSoundCloudFullM4a(params: {
         const durS = Math.round((item.duration ?? 0) / 1000);
         const fullDurS = Math.round((item.full_duration ?? 0) / 1000);
         if (durS < 55 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
-        if (duration > 45 && Math.abs(durS - duration) > 35) continue;
+        if (duration > 45 && Math.abs(durS - duration) > 12) continue;
 
         const uTitle = item.title ?? '';
         const uArtist = item.user?.username ?? '';
         const hayRaw = `${uTitle} ${uArtist}`;
         if (isCoverOrBootleg({ title: uTitle, artist: uArtist })) continue;
         if (!reqWantsAlt && altBad.test(hayRaw)) continue;
+
+        // Original-artist verification: skip SoundCloud uploads by a clearly
+        // different artist (likely a cover / remix / live by someone else).
+        if (wantedArtist.length >= 3) {
+          const uArtistNorm = cleanMatchText(uArtist);
+          const artistNotMatch =
+            !uArtistNorm.includes(wantedArtist) && !wantedArtist.includes(uArtistNorm);
+          if (artistNotMatch && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official') && !uArtistNorm.includes('music'))
+            continue;
+        }
 
         const titleNorm = cleanMatchText(uTitle);
         const hayNorm = cleanMatchText(hayRaw);
@@ -652,6 +667,192 @@ async function fetchSoundCloudFullM4a(params: {
     }
   } catch {
     return null;
+  }
+  return null;
+}
+
+// ———————————————————————— Tier 2.5: Piped / Invidious YouTube Mirror Fallback ————————————————————————
+// Used when direct youtube.com is blocked (Vercel datacenter IP). Same video IDs,
+// different origin, with strict duration ±3s and original-artist verification.
+
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://pipedapi.private.coffee',
+  'https://api.piped.private.coffee',
+  'https://pipedapi.reallyaweso.me',
+];
+
+const INVIDIOUS_INSTANCES = [
+  'https://invidious.snopyta.org',
+  'https://yewtu.be',
+  'https://invidious.nerdvpn.de',
+  'https://inv.nadeko.net',
+  'https://invidious.f5.si',
+];
+
+type MirrorResult = {
+  buffer: Buffer;
+  rawTitle?: string;
+  rawAuthor?: string;
+  durationSeconds?: number;
+  artworkUrl?: string;
+};
+
+function normArtistForMirror(artist: string): string {
+  return cleanMatchText(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
+}
+
+async function tryPipedInstance(
+  base: string,
+  videoId: string,
+  expectedDuration?: number,
+  expectedArtist?: string
+): Promise<MirrorResult | null> {
+  try {
+    const res = await fetch(`${base}/api/v1/streams/${encodeURIComponent(videoId)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as {
+      title?: string;
+      uploaderName?: string;
+      durationSeconds?: number;
+      thumbnail?: string;
+      streams?: Array<{
+        type?: string;
+        mimeType?: string;
+        quality?: string;
+        url?: string;
+        contentLength?: string;
+      }>;
+    };
+
+    const dur = Math.round(data.durationSeconds ?? 0);
+    if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 3)
+      return null;
+
+    if (expectedArtist && data.uploaderName) {
+      const uploaderNorm = cleanMatchText(data.uploaderName);
+      const artistNorm = normArtistForMirror(expectedArtist);
+      if (artistNorm.length >= 3 && !uploaderNorm.includes(artistNorm) && !uploaderNorm.includes('topic'))
+        return null;
+    }
+
+    const audioStream =
+      data.streams?.find((s) => s.type === 'audio' && s.url && s.mimeType?.includes('audio/mp4')) ??
+      data.streams?.find((s) => s.type === 'audio' && s.url);
+    if (!audioStream?.url) return null;
+
+    const audioRes = await fetch(audioStream.url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!audioRes.ok) return null;
+    const buf = Buffer.from(await audioRes.arrayBuffer());
+    if (buf.length < 300_000) return null;
+
+    return {
+      buffer: remuxFmp4ToStandardM4a(buf),
+      rawTitle: data.title,
+      rawAuthor: data.uploaderName,
+      durationSeconds: dur,
+      artworkUrl: data.thumbnail,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tryInvidiousInstance(
+  base: string,
+  videoId: string,
+  expectedDuration?: number,
+  expectedArtist?: string
+): Promise<MirrorResult | null> {
+  try {
+    const res = await fetch(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as {
+      title?: string;
+      author?: string;
+      durationSeconds?: number;
+      thumbnail?: string;
+      adaptiveFormats?: Array<{
+        type?: string;
+        mimeType?: string;
+        qualityLabel?: string;
+        url?: string;
+        contentLength?: number;
+        audioOnly?: boolean;
+      }>;
+      formatStreams?: Array<{
+        type?: string;
+        mimeType?: string;
+        qualityLabel?: string;
+        url?: string;
+        audioOnly?: boolean;
+      }>;
+    };
+
+    const dur = Math.round(data.durationSeconds ?? 0);
+    if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 3)
+      return null;
+
+    if (expectedArtist && data.author) {
+      const authorNorm = cleanMatchText(data.author);
+      const artistNorm = normArtistForMirror(expectedArtist);
+      if (artistNorm.length >= 3 && !authorNorm.includes(artistNorm) && !authorNorm.includes('topic'))
+        return null;
+    }
+
+    const allFormats = [...(data.adaptiveFormats ?? []), ...(data.formatStreams ?? [])];
+    const audioStream =
+      allFormats.find((f) => f.audioOnly !== false && f.url && /audio/i.test(f.mimeType ?? '')) ??
+      allFormats.find((f) => f.url && /^audio\//i.test(f.mimeType ?? ''));
+    if (!audioStream?.url) return null;
+
+    const audioRes = await fetch(audioStream.url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!audioRes.ok) return null;
+    const buf = Buffer.from(await audioRes.arrayBuffer());
+    if (buf.length < 300_000) return null;
+
+    return {
+      buffer: remuxFmp4ToStandardM4a(buf),
+      rawTitle: data.title,
+      rawAuthor: data.author,
+      durationSeconds: dur,
+      artworkUrl: data.thumbnail,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchMirrorAudio(
+  videoIds: string[],
+  expectedDuration?: number,
+  expectedArtist?: string
+): Promise<MirrorResult | null> {
+  const shuffledPiped = [...PIPED_INSTANCES].sort(() => Math.random() - 0.5);
+  const shuffledInv = [...INVIDIOUS_INSTANCES].sort(() => Math.random() - 0.5);
+
+  for (const vid of videoIds.slice(0, 3)) {
+    for (const base of shuffledPiped.slice(0, 3)) {
+      const r = await tryPipedInstance(base, vid, expectedDuration, expectedArtist);
+      if (r) return r;
+    }
+    for (const base of shuffledInv.slice(0, 3)) {
+      const r = await tryInvidiousInstance(base, vid, expectedDuration, expectedArtist);
+      if (r) return r;
+    }
   }
   return null;
 }
@@ -877,7 +1078,7 @@ export async function getOrBuildCachedFullAudio(params: {
       // Helper: atomically cache a standard M4A buffer.
       const saveM4a = async (
         buf: Buffer,
-        source: 'youtube' | 'soundcloud' | 'direct',
+        source: 'youtube' | 'soundcloud' | 'direct' | 'deezer_preview' | 'itunes_preview',
         videoId?: string
       ): Promise<CachedAudioFile> => {
         const finalPath = path.join(CACHE_DIR, `${safeId}.m4a`);
@@ -937,6 +1138,38 @@ export async function getOrBuildCachedFullAudio(params: {
       const refreshedYoutube = await tryYoutubeCandidates(refreshedCandidates);
       if (refreshedYoutube) return refreshedYoutube;
 
+      // 3.5. Piped / Invidious mirror fallback (same YouTube video IDs, different origin — bypasses datacenter IP blocks).
+      if (artist && title) {
+        const mirrorCandidates =
+          refreshed.youtubeCandidates.length > 0
+            ? refreshed.youtubeCandidates
+            : refreshed.youtubeId
+              ? [refreshed.youtubeId]
+              : candidates.length > 0
+                ? candidates
+                : [];
+        if (mirrorCandidates.length > 0) {
+          const mirrorRes = await fetchMirrorAudio(mirrorCandidates, duration, artist);
+          if (mirrorRes && mirrorRes.buffer.length > 300_000) {
+            const { artist: mArtist, title: mTitle } = parseYoutubeTrackMeta(
+              mirrorRes.rawTitle,
+              mirrorRes.rawAuthor
+            );
+            // Only accept if artist/title roughly match the request (extra safety beyond instance-level check).
+            const artistOk =
+              !artist ||
+              cleanMatchText(mArtist).includes(normArtistForMirror(artist)) ||
+              normArtistForMirror(artist).includes(cleanMatchText(mArtist));
+            const titleOk =
+              !title ||
+              cleanMatchText(mTitle).includes(cleanMatchText(title).split(' ')[0] ?? '');
+            if (artistOk && titleOk) {
+              return saveM4a(mirrorRes.buffer, 'youtube', mirrorCandidates[0]);
+            }
+          }
+        }
+      }
+
       // 4. SoundCloud public full streams — multiple searches, exact title/artist/duration ranking.
       if (artist && title) {
         const scBuf = await fetchSoundCloudFullM4a({ artist, title, duration });
@@ -988,6 +1221,47 @@ export async function getOrBuildCachedFullAudio(params: {
               ext,
               source: fallbackUrl.includes('archive.org') ? 'internet_archive' : 'audius',
             };
+          }
+        }
+      }
+
+      // 7. Last resort: official 30-second preview from Deezer / iTunes
+      // (correct track, 30s clip — better than a wrong track or 404).
+      if (artist && title) {
+        const preview = await resolveOfficialPreview({
+          trackId: params.trackId,
+          artist,
+          title,
+          duration,
+          isrc,
+        });
+        if (preview.previewUrl) {
+          try {
+            const pvRes = await fetch(preview.previewUrl, {
+              signal: AbortSignal.timeout(15000),
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+            });
+            if (pvRes.ok) {
+              const pvBuf = Buffer.from(await pvRes.arrayBuffer());
+              if (pvBuf.length > 80_000) {
+                const ct = pvRes.headers.get('content-type') ?? '';
+                const ext: 'm4a' | 'mp3' = ct.includes('mp4') || ct.includes('m4a') ? 'm4a' : 'mp3';
+                const finalPath = path.join(CACHE_DIR, `${safeId}.${ext}`);
+                const tmpPath = `${finalPath}.${Date.now()}.tmp`;
+                await writeFile(tmpPath, pvBuf);
+                await rename(tmpPath, finalPath);
+                void pruneAudioCacheIfNeeded();
+                return {
+                  filePath: finalPath,
+                  mimeType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+                  size: pvBuf.length,
+                  ext,
+                  source: preview.source === 'deezer' ? 'deezer_preview' : 'itunes_preview',
+                };
+              }
+            }
+          } catch {
+            /* fall through to null */
           }
         }
       }
