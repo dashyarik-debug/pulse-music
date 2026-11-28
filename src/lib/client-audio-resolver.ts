@@ -1,32 +1,15 @@
 'use client';
 
 /**
- * Client-side full-audio resolution via public Piped / Invidious / Audius APIs.
+ * Client-side full-audio resolution via publicly CORS-compatible Audius API nodes.
  * Runs in the user's browser so requests originate from the user's IP — not
  * blocked like Vercel datacenter IPs.
  *
  * Strategy:
- * 1. Piped / Invidious: search "${artist} - ${title} official audio",
- *    check duration ±3s, reject covers / remixes / slowed / live.
- * 2. Audius: parallel search /v1/tracks/search via Promise.any.
- * 3. Return the first working direct audio stream URL.
+ * 1. Audius: parallel search /v1/tracks/search across public hosts via Promise.any,
+ *    check duration ±5s, reject covers / remixes / slowed / live.
+ * 2. Return the first working direct audio stream URL, or null on timeout.
  */
-
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.private.coffee',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.reallyaweso.me',
-];
-
-const INVIDIOUS_INSTANCES = [
-  'https://invidious.snopyta.org',
-  'https://yewtu.be',
-  'https://invidious.nerdvpn.de',
-  'https://inv.nadeko.net',
-  'https://invidious.f5.si',
-];
 
 const AUDIUS_HOSTS = [
   'https://api.audius.co',
@@ -40,8 +23,7 @@ export type ClientAudioResult = {
   duration: number;
   title: string;
   artist: string;
-  source: 'piped' | 'invidious' | 'audius';
-  videoId?: string;
+  source: 'audius';
 };
 
 function cleanMatchText(s: string): string {
@@ -63,80 +45,6 @@ function isAltVersion(title: string, channel: string): boolean {
   return ALT_BAD.test(`${title} ${channel}`);
 }
 
-async function tryInvidiousSearch(
-  base: string,
-  query: string,
-  expectedDuration?: number,
-  expectedArtist?: string
-): Promise<ClientAudioResult | null> {
-  try {
-    const res = await fetch(`${base}/api/v1/search?q=${encodeURIComponent(query)}&type=video`, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json() as Array<{
-      videoId?: string;
-      title?: string;
-      author?: string;
-      lengthSeconds?: number;
-      thumbnails?: Array<{ url?: string }>;
-    }>;
-
-    for (const item of data.slice(0, 6)) {
-      if (!item.videoId) continue;
-      const dur = Math.round(item.lengthSeconds ?? 0);
-      if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 3)
-        continue;
-
-      if (isAltVersion(item.title ?? '', item.author ?? '')) continue;
-
-      if (expectedArtist && item.author) {
-        const artistNorm = normArtist(expectedArtist);
-        const authorNorm = cleanMatchText(item.author);
-        if (
-          artistNorm.length >= 3 &&
-          !authorNorm.includes(artistNorm) &&
-          !authorNorm.includes('topic') &&
-          !authorNorm.includes('official') &&
-          !authorNorm.includes('music')
-        )
-          continue;
-      }
-
-      try {
-        const infoRes = await fetch(`${base}/api/v1/videos/${encodeURIComponent(item.videoId)}`, {
-          headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!infoRes.ok) continue;
-        const infoData = await infoRes.json() as {
-          adaptiveFormats?: Array<{ mimeType?: string; url?: string; audioOnly?: boolean }>;
-          formatStreams?: Array<{ mimeType?: string; url?: string; audioOnly?: boolean }>;
-        };
-        const allFormats = [...(infoData.adaptiveFormats ?? []), ...(infoData.formatStreams ?? [])];
-        const audioStream =
-          allFormats.find((f) => f.audioOnly !== false && f.url && /audio/i.test(f.mimeType ?? '')) ??
-          allFormats.find((f) => f.url && /^audio\//i.test(f.mimeType ?? ''));
-        if (!audioStream?.url) continue;
-
-        return {
-          audioUrl: audioStream.url,
-          duration: dur,
-          title: item.title ?? '',
-          artist: item.author ?? expectedArtist ?? '',
-          source: 'invidious',
-          videoId: item.videoId,
-        };
-      } catch {
-        continue;
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 async function tryAudiusSearch(
   host: string,
@@ -163,7 +71,7 @@ async function tryAudiusSearch(
     for (const track of data.data ?? []) {
       if (!track.id) continue;
       const dur = Math.round(track.duration ?? 0);
-      if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 12)
+      if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 5)
         continue;
 
       if (isAltVersion(track.title ?? '', track.user?.name ?? '')) continue;
@@ -201,17 +109,10 @@ export async function resolveAudioClientSide(params: {
   duration?: number;
   timeoutMs?: number;
 }): Promise<ClientAudioResult | null> {
-  const { artist, title, duration = 0, timeoutMs = 3000 } = params;
+  const { artist, title, duration = 0, timeoutMs = 6000 } = params;
   const query = `"${artist} - ${title} official audio"`;
 
   const promises: Promise<ClientAudioResult | null>[] = [];
-
-  for (const base of PIPED_INSTANCES) {
-    promises.push(tryPipedSearch(base, query, duration, artist));
-  }
-  for (const base of INVIDIOUS_INSTANCES) {
-    promises.push(tryInvidiousSearch(base, query, duration, artist));
-  }
   for (const host of AUDIUS_HOSTS) {
     promises.push(tryAudiusSearch(host, query, duration, artist));
   }
@@ -223,82 +124,6 @@ export async function resolveAudioClientSide(params: {
   try {
     const first = await Promise.any([...promises, timeoutPromise]);
     return first;
-  } catch {
-    return null;
-  }
-}
-
-async function tryPipedSearch(
-  base: string,
-  query: string,
-  expectedDuration?: number,
-  expectedArtist?: string
-): Promise<ClientAudioResult | null> {
-  try {
-    const res = await fetch(`${base}/api/v1/search?q=${encodeURIComponent(query)}&filter=videos`, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json() as {
-      items?: Array<{
-        videoId?: string;
-        title?: string;
-        uploaderName?: string;
-        durationSeconds?: number;
-        thumbnail?: string;
-      }>;
-    };
-
-    const items = data.items ?? [];
-    for (const item of items.slice(0, 6)) {
-      if (!item.videoId) continue;
-      const dur = Math.round(item.durationSeconds ?? 0);
-      if (expectedDuration && expectedDuration > 45 && dur > 0 && Math.abs(dur - expectedDuration) > 3)
-        continue;
-
-      if (isAltVersion(item.title ?? '', item.uploaderName ?? '')) continue;
-
-      if (expectedArtist && item.uploaderName) {
-        const artistNorm = normArtist(expectedArtist);
-        const uploaderNorm = cleanMatchText(item.uploaderName);
-        if (
-          artistNorm.length >= 3 &&
-          !uploaderNorm.includes(artistNorm) &&
-          !uploaderNorm.includes('topic') &&
-          !uploaderNorm.includes('official') &&
-          !uploaderNorm.includes('music')
-        )
-          continue;
-      }
-
-      try {
-        const streamRes = await fetch(
-          `${base}/api/v1/streams/${encodeURIComponent(item.videoId)}`,
-          { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) }
-        );
-        if (!streamRes.ok) continue;
-        const streamData = await streamRes.json() as {
-          streams?: Array<{ type?: string; mimeType?: string; url?: string }>;
-        };
-        const audioStream =
-          streamData.streams?.find((s) => s.type === 'audio' && s.url && s.mimeType?.includes('audio/mp4')) ??
-          streamData.streams?.find((s) => s.type === 'audio' && s.url);
-        if (!audioStream?.url) continue;
-
-        return {
-          audioUrl: audioStream.url,
-          duration: dur,
-          title: item.title ?? '',
-          artist: item.uploaderName ?? expectedArtist ?? '',
-          source: 'piped',
-          videoId: item.videoId,
-        };
-      } catch {
-        continue;
-      }
-    }
-    return null;
   } catch {
     return null;
   }
