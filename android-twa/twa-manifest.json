@@ -1,0 +1,69 @@
+{
+  "packageId": "app.pulse.music",
+  "host": "3000-i38v3iv5tq8zwi8zy9wwp.e2b.app",
+  "name": "Pulse Music",
+  "launcherName": "Pulse",
+  "display": "standalone",
+  "themeColor": "#08080D",
+  "themeColorDark": "#000000",
+  "navigationColor": "#000000",
+  "navigationColorDark": "#000000",
+  "navigationDividerColor": "#000000",
+  "navigationDividerColorDark": "#000000",
+  "backgroundColor": "#08080D",
+  "enableNotifications": true,
+  "startUrl": "/?source=pwa",
+  "iconUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/icons/icon-512.png",
+  "maskableIconUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/icons/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "/app/android-twa/android.keystore",
+    "alias": "android"
+  },
+  "appVersionName": "1",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Поиск оригиналов",
+      "shortName": "Поиск оригин",
+      "url": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/search",
+      "chosenIconUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/icons/icon-192.png"
+    },
+    {
+      "name": "Радио 24/7",
+      "shortName": "Радио 24/7",
+      "url": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/radio",
+      "chosenIconUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/icons/icon-192.png"
+    },
+    {
+      "name": "Моя музыка",
+      "shortName": "Моя музыка",
+      "url": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/library",
+      "chosenIconUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/icons/icon-192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://3000-i38v3iv5tq8zwi8zy9wwp.e2b.app/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "displayOverride": [
+    "window-controls-overlay",
+    "standalone"
+  ],
+  "appVersion": "1"
+}

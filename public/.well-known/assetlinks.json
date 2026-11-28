@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.pulse.music.v2",
+      "sha256_cert_fingerprints": [
+        "6B:BE:5E:36:22:C3:E1:E5:4A:8B:79:F7:D4:CF:BB:55:60:2B:E7:D8:34:E8:E7:5E:A1:79:F4:D4:32:62:2B:4D"
+      ]
+    }
+  }
+]
