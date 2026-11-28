@@ -319,7 +319,6 @@ export function AudioEngine() {
       audio.load();
 
       usePlayer.getState().setResolvingFull(true);
-      usePlayer.getState().setClientResolving(false);
       lastProgressRef.current = { time: 0, at: Date.now() };
 
       const streamUrl = `/api/stream/${encodeURIComponent(track.id)}`;
