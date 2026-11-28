@@ -280,7 +280,6 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     clientAudioUrl: null,
     clientAudioDuration: 0,
     clientAudioSource: null,
-    clientResolving: false,
     autoSkipCount: 0,
     dlProgress: {},
     dlErrors: {},
