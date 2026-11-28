@@ -5,6 +5,7 @@ import { useLibrary, usePlayer } from '@/store/app';
 import { useTurbo } from '@/store/turbo';
 import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
+import { resolveAudioClientSide } from '@/lib/client-audio-resolver';
 import type { Track } from '@/lib/types';
 
 type YTPlayerInstance = {
@@ -311,39 +312,81 @@ export function AudioEngine() {
     const track = current;
     const isOfflineDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
 
-    // FAST SYNCHRONOUS PATH (critical for screen-off track transitions on iPhone Safari & Android Chrome!)
-    if (!isOfflineDownloaded) {
+    // FAST SYNCHRONOUS PATH: try client-side resolution first (user's IP — not blocked),
+    // fall back to server /api/stream/[id] after 3 seconds if client search fails.
+    if (!isOfflineDownloaded && !usingYoutubeVideo) {
+      // Clear any previous src so a track change always re-resolves
+      audio.removeAttribute('src');
+      audio.load();
+
       usePlayer.getState().setResolvingFull(true);
+      usePlayer.getState().setClientResolving(true);
+      usePlayer.getState().setClientAudioResult(null, 0, null);
       lastProgressRef.current = { time: 0, at: Date.now() };
-      audio.src = buildStreamUrl(track, streamNonce);
-      if (usePlayer.getState().playing) playAudioSafely();
-      return;
+
+      let clientResolved = false;
+
+      void resolveAudioClientSide({
+        artist: track.artist,
+        title: track.title,
+        duration: track.duration,
+        timeoutMs: 3000,
+      }).then((result) => {
+        if (result && !clientResolved) {
+          clientResolved = true;
+          usePlayer.getState().setClientResolving(false);
+          usePlayer.getState().setClientAudioResult(result.audioUrl, result.duration, result.source);
+          audio.src = result.audioUrl;
+          if (usePlayer.getState().playing) playAudioSafely();
+        } else if (!clientResolved) {
+          usePlayer.getState().setClientResolving(false);
+        }
+      });
+
+      const fallbackTimer = window.setTimeout(() => {
+        if (!clientResolved) {
+          clientResolved = true; // mark so a late client result does not overwrite server src
+          usePlayer.getState().setClientResolving(false);
+          audio.src = buildStreamUrl(track, streamNonce);
+          if (usePlayer.getState().playing) playAudioSafely();
+        }
+      }, 3000);
+
+      return () => {
+        clientResolved = true;
+        window.clearTimeout(fallbackTimer);
+      };
     }
 
     // Offline downloaded track path (reads full audio blob from IndexedDB)
-    let cancelled = false;
-    (async () => {
-      let src = buildStreamUrl(track, streamNonce);
-      try {
-        const blob = await idbGetTrack(id);
-        if (blob && blob.size > 200_000) {
-          if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-          const url = URL.createObjectURL(blob);
-          objectUrlRef.current = url;
-          src = url;
+    if (isOfflineDownloaded) {
+      let cancelled = false;
+      (async () => {
+        let src = buildStreamUrl(track, streamNonce);
+        try {
+          const blob = await idbGetTrack(id);
+          if (blob && blob.size > 200_000) {
+            if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+            const url = URL.createObjectURL(blob);
+            objectUrlRef.current = url;
+            src = url;
+          }
+        } catch {
+          /* fallback to network stream */
         }
-      } catch {
-        /* fallback to network stream */
-      }
-      if (cancelled) return;
-      lastProgressRef.current = { time: 0, at: Date.now() };
-      audio.src = src;
-      if (usePlayer.getState().playing && !usingYoutubeVideo) playAudioSafely();
-    })();
+        if (cancelled) return;
+        lastProgressRef.current = { time: 0, at: Date.now() };
+        audio.src = src;
+        if (usePlayer.getState().playing && !usingYoutubeVideo) playAudioSafely();
+      })();
 
-    return () => {
-      cancelled = true;
-    };
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Otherwise (usingYoutubeVideo) — nothing to do for native <audio>, video clip handles playback
+    return;
   }, [id, current, usingYoutubeVideo, streamNonce]);
 
   // Pre-warm NEXT track's full M4A file in server SSD cache so screen-off auto-advance starts in <50ms!
