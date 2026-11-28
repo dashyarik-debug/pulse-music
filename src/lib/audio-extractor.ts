@@ -323,11 +323,20 @@ async function getVisitorData(forceRefresh = false): Promise<string> {
   return cachedVisitorData;
 }
 
+function buildProxyUrl(targetUrl: string): string {
+  // If YT_PROXY_URL is set, route through proxy with target URL as query param
+  const proxyUrl = process.env.YT_PROXY_URL;
+  if (proxyUrl) {
+    return `${proxyUrl}?url=${encodeURIComponent(targetUrl)}`;
+  }
+  return targetUrl;
+}
+
 async function fetchYoutubeVisionOsM4a(videoId: string): Promise<ExtractedYoutubeM4a | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const visitorData = await getVisitorData(attempt > 0);
     try {
-      const playerRes = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      const playerRes = await fetch(buildProxyUrl('https://www.youtube.com/youtubei/v1/player?prettyPrint=false'), {
         method: 'POST',
         cache: 'no-store',
         signal: AbortSignal.timeout(7000),
@@ -392,7 +401,7 @@ async function fetchYoutubeVisionOsM4a(videoId: string): Promise<ExtractedYoutub
       if (!f140?.url) continue;
 
       const clen = Number(f140.contentLength) || 0;
-      const audioRes = await fetch(f140.url, {
+      const audioRes = await fetch(buildProxyUrl(f140.url), {
         cache: 'no-store',
         signal: AbortSignal.timeout(20000),
         headers: {
