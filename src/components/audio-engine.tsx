@@ -5,7 +5,7 @@ import { useLibrary, usePlayer } from '@/store/app';
 import { useTurbo } from '@/store/turbo';
 import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
-import { resolveAudioClientSide } from '@/lib/client-audio-resolver';
+import { resolveAudioClientSide, type ClientAudioResult } from '@/lib/client-audio-resolver';
 import type { Track } from '@/lib/types';
 
 type YTPlayerInstance = {
@@ -312,50 +312,171 @@ export function AudioEngine() {
     const track = current;
     const isOfflineDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
 
-    // FAST SYNCHRONOUS PATH: try client-side resolution first (user's IP — not blocked),
-    // fall back to server /api/stream/[id] after 3 seconds if client search fails.
-    if (!isOfflineDownloaded && !usingYoutubeVideo) {
-      // Clear any previous src so a track change always re-resolves
+    // ———————————————————————— 1. Instant preview (plays at once, ~200ms) ————————————————————————
+    // If track has official Deezer/iTunes previewUrl, start playing it immediately
+    // so the user hears sound without waiting for full-track resolution.
+    const previewUrl = track.previewUrl;
+    let previewStarted = false;
+    let fullTrack: { url: string; duration: number } | null = null;
+
+    if (!isOfflineDownloaded && !usingYoutubeVideo && previewUrl && !previewStarted) {
+      previewStarted = true;
       audio.removeAttribute('src');
       audio.load();
 
       usePlayer.getState().setResolvingFull(true);
-      usePlayer.getState().setClientResolving(true);
-      usePlayer.getState().setClientAudioResult(null, 0, null);
+      usePlayer.getState().setClientResolving(false);
       lastProgressRef.current = { time: 0, at: Date.now() };
 
-      let clientResolved = false;
+      const startPreview = () => {
+        audio.src = previewUrl;
+        if (usePlayer.getState().playing) playAudioSafely();
+      };
 
-      void resolveAudioClientSide({
-        artist: track.artist,
-        title: track.title,
-        duration: track.duration,
-        timeoutMs: 3000,
-      }).then((result) => {
-        if (result && !clientResolved) {
-          clientResolved = true;
-          usePlayer.getState().setClientResolving(false);
-          usePlayer.getState().setClientAudioResult(result.audioUrl, result.duration, result.source);
-          audio.src = result.audioUrl;
-          if (usePlayer.getState().playing) playAudioSafely();
-        } else if (!clientResolved) {
-          usePlayer.getState().setClientResolving(false);
-        }
-      });
+      const previewTimer = window.setTimeout(startPreview, 200);
 
-      const fallbackTimer = window.setTimeout(() => {
-        if (!clientResolved) {
-          clientResolved = true; // mark so a late client result does not overwrite server src
-          usePlayer.getState().setClientResolving(false);
-          audio.src = buildStreamUrl(track, streamNonce);
-          if (usePlayer.getState().playing) playAudioSafely();
+      // ———————————————————————— 2. Background full-track resolution (non-blocking) ————————————————————————
+      // Try Audius client-side first, then server /api/stream/[id] — both with 6s cap.
+      let fullResolved = false;
+
+      const tryFullTrack = async () => {
+        // Client-side: Audius only (CORS-safe, user's IP)
+        let clientResult: ClientAudioResult | null = null;
+        try {
+          clientResult = await resolveAudioClientSide({
+            artist: track.artist,
+            title: track.title,
+            duration: track.duration,
+            timeoutMs: 6000,
+          });
+        } catch {
+          clientResult = null;
         }
-      }, 3000);
+
+        if (clientResult && !fullResolved) {
+          fullResolved = true;
+          fullTrack = { url: clientResult.audioUrl, duration: clientResult.duration };
+          switchToFullTrack();
+          return;
+        }
+
+        // Server fallback: /api/stream/[id] with 6s timeout
+        const serverCtrl = new AbortController();
+        const serverTimer = setTimeout(() => serverCtrl.abort(), 6000);
+
+        try {
+          const res = await fetch(buildStreamUrl(track, streamNonce), {
+            signal: serverCtrl.signal,
+            headers: { Range: 'bytes=0-' },
+          });
+          clearTimeout(serverTimer);
+
+          if (res.ok && !fullResolved) {
+            fullResolved = true;
+            fullTrack = { url: buildStreamUrl(track, streamNonce), duration: track.duration };
+            switchToFullTrack();
+          }
+        } catch {
+          /* server unavailable or timeout — preview keeps playing */
+        }
+      };
+
+      void tryFullTrack();
+
+      const switchToFullTrack = () => {
+        if (!fullTrack) return;
+        const { url, duration } = fullTrack;
+
+        // Preserve playback position when switching from preview to full track
+        const pos = audio.currentTime;
+        audio.removeAttribute('src');
+        audio.load();
+        audio.src = url;
+
+        // Restore position once metadata loads
+        const onMeta = () => {
+          try {
+            if (pos > 0 && pos < audio.duration) audio.currentTime = pos;
+          } catch {
+            /* ignore */
+          }
+          audio.removeEventListener('loadedmetadata', onMeta);
+        };
+        audio.addEventListener('loadedmetadata', onMeta);
+
+        usePlayer.getState().setClientResolving(false);
+        usePlayer.getState().setClientAudioResult(url, duration, fullTrack ? 'audius' : null);
+        usePlayer.getState().setResolvingFull(false);
+
+        if (usePlayer.getState().playing) {
+          audio.play().catch(() => {});
+        }
+      };
 
       return () => {
-        clientResolved = true;
-        window.clearTimeout(fallbackTimer);
+        previewStarted = false;
+        fullResolved = true;
+        window.clearTimeout(previewTimer);
       };
+    }
+
+    // ———————————————————————— 3. No preview: go straight to client + server resolution ————————————————————————
+    if (!isOfflineDownloaded && !usingYoutubeVideo) {
+      audio.removeAttribute('src');
+      audio.load();
+
+      usePlayer.getState().setResolvingFull(true);
+      usePlayer.getState().setClientResolving(false);
+      lastProgressRef.current = { time: 0, at: Date.now() };
+
+      let fullResolved = false;
+
+      const tryFullTrackNoPreview = async () => {
+        let clientResult: ClientAudioResult | null = null;
+        try {
+          clientResult = await resolveAudioClientSide({
+            artist: track.artist,
+            title: track.title,
+            duration: track.duration,
+            timeoutMs: 6000,
+          });
+        } catch {
+          clientResult = null;
+        }
+
+        if (clientResult && !fullResolved) {
+          fullResolved = true;
+          audio.src = clientResult.audioUrl;
+          usePlayer.getState().setClientAudioResult(clientResult.audioUrl, clientResult.duration, clientResult.source);
+          usePlayer.getState().setResolvingFull(false);
+          if (usePlayer.getState().playing) playAudioSafely();
+          return;
+        }
+
+        const serverCtrl = new AbortController();
+        const serverTimer = setTimeout(() => serverCtrl.abort(), 6000);
+
+        try {
+          const res = await fetch(buildStreamUrl(track, streamNonce), {
+            signal: serverCtrl.signal,
+            headers: { Range: 'bytes=0-' },
+          });
+          clearTimeout(serverTimer);
+
+          if (res.ok && !fullResolved) {
+            fullResolved = true;
+            audio.src = buildStreamUrl(track, streamNonce);
+            usePlayer.getState().setClientAudioResult(buildStreamUrl(track, streamNonce), track.duration, 'server');
+            usePlayer.getState().setResolvingFull(false);
+            if (usePlayer.getState().playing) playAudioSafely();
+          }
+        } catch {
+          /* nothing resolved — track stays silent or shows playbackError elsewhere */
+        }
+      };
+
+      void tryFullTrackNoPreview();
+      return;
     }
 
     // Offline downloaded track path (reads full audio blob from IndexedDB)
