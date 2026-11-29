@@ -1188,8 +1188,6 @@ export async function resolveOfficialFullTrack(params: {
     } catch {
       /* ignore */
     }
-  }
-
   return {
     youtubeId: youTubeId,
     youtubeCandidates: candidates,
