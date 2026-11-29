@@ -1195,7 +1195,7 @@ export async function resolveOfficialFullTrack(params: {
     versionLabel,
   };
 }
-
+}
 /**
  * Resolves a verified FULL-LENGTH direct audio stream URL (never a 30-second preview!)
  * for `/api/stream/[id]` when downloading or streaming direct MP3s.
