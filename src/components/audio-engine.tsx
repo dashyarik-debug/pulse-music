@@ -95,7 +95,28 @@ export function AudioEngine() {
   const handoffSeekRef = useRef<number | null>(null);
   const lastPositionUpdateRef = useRef<number>(0);
   const historyLoggedRef = useRef<string | null>(null);
-  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSeqRef = useRef(0);
+const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Robustly starts playback, retrying a few times (mobile browsers may reject play() in background). */
+  const hardStopAllPlayers = () => {
+    // Stop HTML5 audio completely
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.removeAttribute('src');
+      audio.load();
+      objectUrlRef.current = null;
+    }
+
+    // Stop YouTube IFrame player
+    const yt = ytPlayerRef.current;
+    if (yt) {
+      try { yt.stopVideo(); } catch { /* ignore */ }
+      try { yt.pauseVideo(); } catch { /* ignore */ }
+      try { yt.mute(); } catch { /* ignore */ }
+    }
+  };
   const lastProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: Date.now() });
 
   /** Robustly starts playback, retrying a few times (mobile browsers may reject play() in background). */
@@ -268,8 +289,11 @@ export function AudioEngine() {
     };
   }, [id, current]);
 
-  // ———————————————————————— Primary Native HTML5 <audio> Controller ————————————————————————
+ // ———————————————————————— Primary Native HTML5 <audio> Controller ————————————————————————
   useEffect(() => {
+    // Hard stop both players before starting any new track or on Pause
+    hardStopAllPlayers();
+
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -289,9 +313,13 @@ export function AudioEngine() {
       return;
     }
 
-    // For non-native catalog tracks, resolve YouTube ID via /api/yt-id before setting audio source.
+   // For non-native catalog tracks, resolve YouTube ID via /api/yt-id before setting audio source.
     // This ensures we never make a request to /api/stream/ for tracks that can use YouTube.
+    // Stale response protection: if /api/yt-id response arrives after a new track was selected,
+    // we ignore it to prevent track overlap.
     if (!useNativeAudio) {
+      const seqBeforeFetch = requestSeqRef.current;
+      requestSeqRef.current += 1;
       const qs = new URLSearchParams({
         trackId: current.id,
         artist: current.artist,
@@ -301,7 +329,11 @@ export function AudioEngine() {
       fetch(`/api/yt-id?${qs.toString()}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data: { youtubeId?: string } | null) => {
-          if (data?.youtubeId) usePlayer.getState().setActiveYoutubeId(data.youtubeId);
+          // Ignore stale responses: if the seq has already been incremented by a new track change,
+          // this response is outdated and should be ignored
+          if (requestSeqRef.current === seqBeforeFetch + 1 && data?.youtubeId) {
+            usePlayer.getState().setActiveYoutubeId(data.youtubeId);
+          }
         })
         .catch(() => {});
     }
@@ -432,6 +464,9 @@ export function AudioEngine() {
 
   // Play / pause sync + MediaSession playbackState
   useEffect(() => {
+    // Hard stop both players on Pause
+    hardStopAllPlayers();
+
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
