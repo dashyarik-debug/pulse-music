@@ -150,7 +150,8 @@ export function AudioEngine() {
   // Determine playback mode:
   // - Local/IndexedDB tracks or user-uploaded with direct URL → native <audio>
   // - All others → hidden YouTube IFrame Player API via /api/yt-id
-  const useNativeAudio = isNativeAudioType;
+  const useNativeAudio = hasDirectAudioUrl || isIndexedDownloaded || isUserSource;
+
 
   const id = current?.id;
   // Use YouTube IFrame Player API for all tracks that don't have local/IndexedDB sources.
@@ -290,7 +291,7 @@ export function AudioEngine() {
 
     // For non-native catalog tracks, resolve YouTube ID via /api/yt-id before setting audio source.
     // This ensures we never make a request to /api/stream/ for tracks that can use YouTube.
-    if (!isNativeAudioType) {
+    if (!useNativeAudio) {
       const qs = new URLSearchParams({
         trackId: current.id,
         artist: current.artist,
