@@ -142,21 +142,22 @@ export function AudioEngine() {
   const videoViewMode = usePlayer((s) => s.videoViewMode);
   const streamNonce = usePlayer((s) => s.streamNonce);
 
-  // When the built-in VPN tunnel is ON we never touch youtube.com from the device —
-  // audio already comes from our own server, so the embedded clip player stays disabled.
-  const tunnelOn = useTurbo((s) => s.enabled);
+  // ———————————————————————— Track source detection ————————————————————————
+  const hasDirectAudioUrl = Boolean(track.directAudioUrl);
+  const isIndexedDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
+  const isUserSource = track.source === 'upload' || track.source === 'user_upload';
+
+  // Determine playback mode:
+  // - Local/IndexedDB tracks or user-uploaded with direct URL → native <audio>
+  // - All others → hidden YouTube IFrame Player API via /api/yt-id
+  const useNativeAudio = isNativeAudioType;
 
   const id = current?.id;
-  const usingYoutubeVideo = Boolean(
-    !tunnelOn &&
-      expanded &&
-      videoViewMode === 'video' &&
-      activeYoutubeId &&
-      current &&
-      !current.isLive &&
-      typeof document !== 'undefined' &&
-      !document.hidden
-  );
+  // Use YouTube IFrame Player API for all tracks that don't have local/IndexedDB sources.
+  // The player is hidden (1x1px, opacity:0, pointer-events:none) but fully functional.
+  // ———————————————————————— YouTube playback will be activated when activeYoutubeId is set
+  // via /api/yt-id resolution for non-native tracks.
+  const usingYoutubeVideo = !useNativeAudio && activeYoutubeId && current && !current.isLive;
 
   // Hydrate cloud likes on boot
   useEffect(() => {
@@ -287,6 +288,23 @@ export function AudioEngine() {
       return;
     }
 
+    // For non-native catalog tracks, resolve YouTube ID via /api/yt-id before setting audio source.
+    // This ensures we never make a request to /api/stream/ for tracks that can use YouTube.
+    if (!isNativeAudioType) {
+      const qs = new URLSearchParams({
+        trackId: current.id,
+        artist: current.artist,
+        title: current.title,
+        duration: String(current.duration || 0),
+      });
+      fetch(`/api/yt-id?${qs.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { youtubeId?: string } | null) => {
+          if (data?.youtubeId) usePlayer.getState().setActiveYoutubeId(data.youtubeId);
+        })
+        .catch(() => {});
+    }
+
     const loadKey = `${id}::${streamNonce}::${current.directAudioUrl ?? ''}`;
     const alreadyLoaded = loadedAudioKeyRef.current === loadKey;
 
@@ -314,7 +332,9 @@ export function AudioEngine() {
     // ———————————————————————— 1. Instant preview skipped — native <audio> plays /api/stream/[id] directly ————————————————————————
 
     // ———————————————————————— 3. No preview: go straight to client + server resolution ————————————————————————
-    if (!isOfflineDownloaded && !usingYoutubeVideo) {
+    // Only use /api/stream/ for native audio types (direct URL, IndexedDB downloaded, user source).
+    // Catalog tracks without native URLs should use YouTube IFrame Player API via /api/yt-id.
+    if (!isOfflineDownloaded && useNativeAudio && !usingYoutubeVideo) {
       audio.removeAttribute('src');
       audio.load();
 
@@ -559,10 +579,6 @@ export function AudioEngine() {
             },
             onStateChange: (e) => {
               const st = usePlayer.getState();
-              // Ignore YT pause events when not in foreground video mode or when screen just locked!
-              if (st.videoViewMode !== 'video' || !st.expanded || document.hidden) {
-                return;
-              }
               if (e.data === 0) {
                 if (st.repeat === 'one') {
                   e.target.seekTo(0, true);
@@ -576,6 +592,7 @@ export function AudioEngine() {
               } else if (e.data === 2) {
                 st.setPlaying(false);
               }
+              if (document.hidden) return;
             },
             onError: () => {
               loadedYtVidRef.current = null;
@@ -675,9 +692,7 @@ export function AudioEngine() {
     });
   }, []);
 
-  const ytContainerClass = usingYoutubeVideo
-    ? 'fixed inset-x-0 top-[76px] z-[60] mx-auto w-full max-w-[460px] px-5 transition-all duration-300'
-    : 'pointer-events-none fixed -left-[9999px] top-0 h-[180px] w-[180px] opacity-0';
+  const ytContainerClass = 'pointer-events-none fixed top-0 left-0 h-1 w-1 opacity-0';
 
   return (
     <>
