@@ -145,7 +145,7 @@ export function AudioEngine() {
   // ———————————————————————— Track source detection ————————————————————————
   const hasDirectAudioUrl = Boolean(track?.directAudioUrl);
   const isIndexedDownloaded = !track?.isLive && Boolean(useLibrary.getState().downloads[track?.id ?? '']);
-  const isUserSource = track?.source === 'upload' || track?.source === 'user_upload';
+  const isUserSource = track?.source === 'upload';
 
   // Determine playback mode:
   // - Local/IndexedDB tracks or user-uploaded with direct URL → native <audio>
