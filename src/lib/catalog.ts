@@ -536,7 +536,7 @@ export async function searchUnifiedCatalog(
 
 // ———————————————————————— Universal Full-Length Track Resolver (Zero 30s Previews) ————————————————————————
 
-export function extractYoutubeId(input?: string | null): string | null {
+export function extractyoutubeId(input?: string | null): string | null {
   return extractYoutubeVideoId(input);
 }
 
@@ -1105,7 +1105,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
         };
         for (const rec of mb.recordings ?? []) {
           if (rec.id) recordingIds.push(rec.id);
-          for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
+          for (const rel of rec.relations ?? []) pushVid(extractyoutubeId(rel.url?.resource));
         }
       }
     }
@@ -1141,7 +1141,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
       );
       if (!detail.ok) continue;
       const rec = (await detail.json()) as { relations?: Array<{ url?: { resource?: string } }> };
-      for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
+      for (const rel of rec.relations ?? []) pushVid(extractyoutubeId(rel.url?.resource));
     }
   } catch {
       /* MusicBrainz unavailable — regular search candidates still work */
@@ -1150,7 +1150,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
   // Build final result from best available level
   const candidates: string[] = [];
   const candidateVersions = new Map<string, string | null>();
-  let youTubeId: string | null = null;
+  let youtubeId: string | null = null;
   let resolvedSource = 'none';
   let versionLabel: string | null = null;
 
@@ -1166,15 +1166,15 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
   }
 
   if (candidates.length > 0) {
-    youTubeId = candidates[0];
-    versionLabel = candidateVersions.get(youTubeId) ?? null;
+    youtubeId = candidates[0];
+    versionLabel = candidateVersions.get(youtubeId) ?? null;
     resolvedSource = 'youtube_full';
   }
 
   
 
   // Cache the resolution
-  if (youTubeId || levelResults.length > 0) {
+  if (youtubeId || levelResults.length > 0) {
     try {
       await db.insert(trackResolutions).values({
         trackId,
@@ -1197,7 +1197,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
       /* ignore */
     }
   return {
-    youtubeId: youTubeId,
+    youtubeId: youtubeId,
     youtubeCandidates: candidates,
     directAudioUrl: null,
     source: resolvedSource,
