@@ -141,7 +141,7 @@ export function AudioEngine() {
   const activeYoutubeId = usePlayer((s) => s.activeYoutubeId);
   const videoViewMode = usePlayer((s) => s.videoViewMode);
   const streamNonce = usePlayer((s) => s.streamNonce);
-
+  const track = current;
   // ———————————————————————— Track source detection ————————————————————————
   const hasDirectAudioUrl = Boolean(track.directAudioUrl);
   const isIndexedDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
