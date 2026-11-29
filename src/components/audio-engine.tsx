@@ -114,7 +114,7 @@ const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     if (yt) {
       try { yt.stopVideo(); } catch { /* ignore */ }
       try { yt.pauseVideo(); } catch { /* ignore */ }
-      try { yt.mute(); } catch { /* ignore */ }
+      
     }
   };
   const lastProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: Date.now() });
