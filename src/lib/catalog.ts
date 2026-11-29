@@ -888,6 +888,12 @@ export async function resolveOfficialFullTrack(params: {
 }> {
   const { trackId, artist, title, duration = 0, forceRefresh = false } = params;
 
+  // Helper: push YouTube video ID into candidates list (avoid duplicates)
+  const pushVid = (vid?: string | null) => {
+    if (!vid || candidates.includes(vid)) return;
+    candidates.push(vid);
+  };
+
   // Any automatic resolution created BEFORE this point is considered stale and will be rebuilt.
   // This is what fixes Vercel installations that still use old wrong mappings from Supabase.
   const AUTO_RESOLUTION_EPOCH = new Date('2026-11-27T22:40:00.000Z');
@@ -1082,6 +1088,7 @@ export async function resolveOfficialFullTrack(params: {
     try {
       const mbHeaders = { 'User-Agent': 'PulseMusicApp/4.0 (https://pulse.music.local)' };
     let recordingIds: string[] = [];
+const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) candidates.push(id); };
 
     if (params.isrc) {
       const mbIsrc = await fetch(
@@ -1163,6 +1170,8 @@ export async function resolveOfficialFullTrack(params: {
     versionLabel = candidateVersions.get(youTubeId) ?? null;
     resolvedSource = 'youtube_full';
   }
+
+  
 
   // Cache the resolution
   if (youTubeId || levelResults.length > 0) {
