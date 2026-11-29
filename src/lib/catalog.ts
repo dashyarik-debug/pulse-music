@@ -1138,8 +1138,7 @@ export async function resolveOfficialFullTrack(params: {
     }
   } catch {
       /* MusicBrainz unavailable — regular search candidates still work */
-    }
-  }
+      }
 
   // Build final result from best available level
   const candidates: string[] = [];
