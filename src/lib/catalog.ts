@@ -609,7 +609,7 @@ type YTVideoRenderer = {
  * Searches YouTube for the exact full-length original studio song, matching track title words
  * and exact studio duration (rejecting <55s shorts/previews, covers, karaoke, and mismatched songs).
  */
-export type YoutubeCandidate = { videoId: string; videoTitle: string; channel: string; score: number };
+export type YoutubeCandidate = { videoId: string; videoTitle: string; channel: string; score: number; duration?: number };
 
 async function searchYoutubeFullTrackCandidates(params: {
   artist: string;
@@ -944,43 +944,141 @@ export async function resolveOfficialFullTrack(params: {
   const cleanTitle = stripEditionSuffix(title);
   const primaryArtist = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
 
-  // 3. Run YouTube structured full-track search and TheAudioDB in parallel (fast global CDN playback)
-  const [ytSearchRes, tadbRes] = await Promise.allSettled([
-    searchYoutubeFullTrackCandidates({ artist, title, duration, fresh: forceRefresh }),
-    (async (): Promise<string | null> => {
-      const tadbParams = new URLSearchParams({ s: primaryArtist, t: cleanTitle });
-      const res = await fetch(`https://www.theaudiodb.com/api/v1/json/123/searchtrack.php?${tadbParams.toString()}`, {
-        next: { revalidate: 86400 },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!res.ok) return null;
-      const json = (await res.json()) as { track?: Array<{ strMusicVid?: string | null }> | null };
-      return extractYoutubeId(json.track?.[0]?.strMusicVid);
-    })(),
-  ]);
+  // ──────────────────────────────────────────────────────────────────────
+  // LEVEL 1: Exact studio "${artist} - ${title} official audio" ±6s tolerance
+  // ──────────────────────────────────────────────────────────────────────
+  let level1Result: YoutubeCandidate | null = null;
 
-  const candidates: string[] = [];
-  /** videoId -> "Live" / "Акустика" / … (null = studio master) */
-  const candidateVersions = new Map<string, string | null>();
-  const pushVid = (vid?: string | null, videoTitle?: string, channel?: string) => {
-    if (!vid || candidates.includes(vid)) return;
-    candidates.push(vid);
-    // The user's own request wins: if they picked "… (Live)" we must not label it as a surprise.
-    const askedAlternate = requestedAlternate(title, artist);
-    const found = detectVersion(videoTitle, channel);
-    candidateVersions.set(vid, askedAlternate || found.kind === 'studio' ? null : found.label);
-  };
+  if (duration > 0) {
+    const level1Candidates = await searchYoutubeFullTrackCandidates({
+      artist,
+      title,
+      duration,
+      fresh: forceRefresh,
+    });
 
-  if (ytSearchRes.status === 'fulfilled') {
-    for (const v of ytSearchRes.value) pushVid(v.videoId, v.videoTitle, v.channel);
+    const level1Filtered = level1Candidates.filter((v) => {
+      const hay = `${v.videoTitle} ${v.channel}`;
+      if (YT_HARD_BAD.test(hay)) return false;
+      if (duration > 0) {
+        const vdur = parseDurationString(v.videoTitle);
+        if (vdur <= 0) return false;
+        const diff = Math.abs(vdur - duration);
+        if (diff > 6) return false;
+      }
+      const isArtTrack = v.videoTitle && norm(v.videoTitle) === norm(cleanTitle);
+      const hasStudioHint = YT_STUDIO_HINT.test(v.videoTitle);
+      if (!isArtTrack && !hasStudioHint) return false;
+      const primaryArtistNorm = norm(primaryArtist);
+      const artistFound = Boolean(
+        primaryArtistNorm &&
+          primaryArtistNorm.length >= 3 &&
+          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
+      );
+      if (!artistFound) return false;
+      return true;
+    });
+
+    if (level1Filtered.length > 0) {
+      level1Filtered.sort((a, b) => b.score - a.score);
+      level1Result = level1Filtered[0];
+    }
   }
-  if (tadbRes.status === 'fulfilled') {
-    pushVid(tadbRes.value);
+
+  // ──────────────────────────────────────────────────────────────────────
+  // LEVEL 2: Expanded search "${artist} - ${title}" and "${artist} ${title} audio" ±25s tolerance
+  //          Allow non-Topic channels, exclude explicit karaoke/nightcore/slowed (unless in original name)
+  // ──────────────────────────────────────────────────────────────────────
+  let level2Result: YoutubeCandidate | null = null;
+
+  const level2Queries = new Set<string>();
+  level2Queries.add(`${primaryArtist} - ${cleanTitle}`);
+  level2Queries.add(`${primaryArtist} ${cleanTitle} audio`);
+  level2Queries.add(`${primaryArtist} ${cleanTitle}`);
+
+  for (const query of level2Queries) {
+    const level2Candidates = await searchYoutubeFullTrackCandidates({
+      artist,
+      title,
+      duration,
+      fresh: forceRefresh,
+    });
+
+    const filtered = level2Candidates.filter((v) => {
+      const hay = `${v.videoTitle} ${v.channel}`;
+      const originalText = `${artist} ${title}`.toLowerCase();
+      const isExcludedPattern = /\b(cover|кавер|karaoke|караоке|nightcore|slowed|8[-]?bit)\b/i.test(hay);
+      if (isExcludedPattern) {
+        const originalHasExcluded = /\b(cover|кавер|karaoke|караоке|nightcore|slowed|8[-]?bit)\b/i.test(originalText);
+        if (!originalHasExcluded) return false;
+      }
+      if (duration > 0) {
+        const vdur = parseDurationString(v.videoTitle);
+        if (vdur > 0) {
+          const diff = Math.abs(vdur - duration);
+          if (diff > 25) return false;
+        }
+      }
+      if (YT_HARD_BAD.test(hay)) return false;
+      const primaryArtistNorm = norm(primaryArtist);
+      const artistFound = Boolean(
+        primaryArtistNorm &&
+          primaryArtistNorm.length >= 3 &&
+          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
+      );
+      if (!artistFound) return false;
+      return true;
+    });
+
+    if (filtered.length > 0) {
+      filtered.sort((a, b) => b.score - a.score);
+      level2Result = filtered[0];
+      break;
+    }
   }
 
-  // MusicBrainz official URL relationships: add artist-provided YouTube / YouTube Music links
-  // when regular search did not already yield a healthy number of fallbacks.
-  if (candidates.length < 8) {
+  // ──────────────────────────────────────────────────────────────────────
+  // LEVEL 3: Maximum coverage for rare/lost releases
+  //          If duration === 0 or first two levels failed: take first relevant result
+  //          for "${artist} ${title}" ignoring duration check
+  // ──────────────────────────────────────────────────────────────────────
+  let level3Result: YoutubeCandidate | null = null;
+
+  if (duration === 0 || level1Result === null || level2Result === null) {
+    const level3Candidates = await searchYoutubeFullTrackCandidates({
+      artist,
+      title,
+      duration: 0,
+      fresh: forceRefresh,
+    });
+
+    const filtered = level3Candidates.filter((v) => {
+      const hay = `${v.videoTitle} ${v.channel}`;
+      const primaryArtistNorm = norm(primaryArtist);
+      const cleanTitleNorm = norm(cleanTitle);
+      const artistFound = Boolean(
+        primaryArtistNorm &&
+          primaryArtistNorm.length >= 3 &&
+          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
+      );
+      if (!artistFound) return false;
+      const titleWords = cleanTitleNorm.split(' ').filter((w) => w.length >= 2);
+      if (titleWords.length === 0) return true;
+      const hasTitleWord = titleWords.some((w) => hay.includes(w));
+      if (!hasTitleWord) return false;
+      if (YT_HARD_BAD.test(hay)) return false;
+      return true;
+    });
+
+    if (filtered.length > 0) {
+      filtered.sort((a, b) => b.score - a.score);
+      level3Result = filtered[0];
+    }
+  }
+/* Level results already built above; skip old MusicBrainz/candidate logic */
+  /* pushVid removed — level-based search handles candidate selection above */
+
+  /* Old ytSearchRes/tadbRes processing removed — level-based search handles candidate selection above */
     try {
       const mbHeaders = { 'User-Agent': 'PulseMusicApp/4.0 (https://pulse.music.local)' };
     let recordingIds: string[] = [];
@@ -1038,54 +1136,64 @@ export async function resolveOfficialFullTrack(params: {
       const rec = (await detail.json()) as { relations?: Array<{ url?: { resource?: string } }> };
       for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
     }
-    } catch {
+  } catch {
       /* MusicBrainz unavailable — regular search candidates still work */
     }
   }
 
-  const directAudioUrl: string | null = null;
-  // Studio masters first; alternate renditions are kept only as later fallbacks.
-  candidates.sort((a, b) => {
-    const aAlt = candidateVersions.get(a) ? 1 : 0;
-    const bAlt = candidateVersions.get(b) ? 1 : 0;
-    return aAlt - bAlt;
-  });
-  const youtubeId = candidates[0] ?? null;
-  const versionLabel = youtubeId ? (candidateVersions.get(youtubeId) ?? null) : null;
-  const resolvedSource = youtubeId ? 'youtube_full' : 'none';
+  // Build final result from best available level
+  const candidates: string[] = [];
+  const candidateVersions = new Map<string, string | null>();
+  let youTubeId: string | null = null;
+  let resolvedSource = 'none';
+  let versionLabel: string | null = null;
 
-  if (youtubeId || directAudioUrl) {
+  const levelResults = [level1Result, level2Result, level3Result].filter(
+    (r): r is YoutubeCandidate => r !== null
+  );
+
+  for (const v of levelResults) {
+    candidates.push(v.videoId);
+    const askedAlternate = requestedAlternate(title, artist);
+    const found = detectVersion(v.videoTitle, v.channel);
+    candidateVersions.set(v.videoId, askedAlternate || found.kind === 'studio' ? null : found.label);
+  }
+
+  if (candidates.length > 0) {
+    youTubeId = candidates[0];
+    versionLabel = candidateVersions.get(youTubeId) ?? null;
+    resolvedSource = 'youtube_full';
+  }
+
+  // Cache the resolution
+  if (youTubeId || levelResults.length > 0) {
     try {
-      await db
-        .insert(trackResolutions)
-        .values({
-          trackId,
+      await db.insert(trackResolutions).values({
+        trackId,
+        youtubeId,
+        youtubeCandidates: candidates,
+        source: resolvedSource,
+        versionLabel,
+        updatedAt: new Date(),
+      }).onConflictDoUpdate({
+        target: trackResolutions.trackId,
+        set: {
           youtubeId,
           youtubeCandidates: candidates,
-          directAudioUrl,
           source: resolvedSource,
           versionLabel,
-        })
-        .onConflictDoUpdate({
-          target: trackResolutions.trackId,
-          set: {
-            youtubeId,
-            youtubeCandidates: candidates,
-            directAudioUrl,
-            source: resolvedSource,
-            versionLabel,
-            updatedAt: new Date(),
-          },
-        });
+          updatedAt: new Date(),
+        },
+      });
     } catch {
       /* ignore */
     }
   }
 
   return {
-    youtubeId,
+    youtubeId: youTubeId,
     youtubeCandidates: candidates,
-    directAudioUrl,
+    directAudioUrl: null,
     source: resolvedSource,
     versionLabel,
   };
