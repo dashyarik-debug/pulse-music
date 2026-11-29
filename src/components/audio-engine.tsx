@@ -143,9 +143,9 @@ export function AudioEngine() {
   const streamNonce = usePlayer((s) => s.streamNonce);
   const track = current;
   // ———————————————————————— Track source detection ————————————————————————
-  const hasDirectAudioUrl = Boolean(track.directAudioUrl);
-  const isIndexedDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
-  const isUserSource = track.source === 'upload' || track.source === 'user_upload';
+  const hasDirectAudioUrl = Boolean(track?.directAudioUrl);
+  const isIndexedDownloaded = !track?.isLive && Boolean(useLibrary.getState().downloads[id]);
+  const isUserSource = track?.source === 'upload' || track.source === 'user_upload';
 
   // Determine playback mode:
   // - Local/IndexedDB tracks or user-uploaded with direct URL → native <audio>
