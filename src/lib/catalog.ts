@@ -536,7 +536,7 @@ export async function searchUnifiedCatalog(
 
 // ———————————————————————— Universal Full-Length Track Resolver (Zero 30s Previews) ————————————————————————
 
-export function extractyoutubeId(input?: string | null): string | null {
+export function extractYoutubeId(input?: string | null): string | null {
   return extractYoutubeVideoId(input);
 }
 
@@ -1105,7 +1105,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
         };
         for (const rec of mb.recordings ?? []) {
           if (rec.id) recordingIds.push(rec.id);
-          for (const rel of rec.relations ?? []) pushVid(extractyoutubeId(rel.url?.resource));
+          for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
         }
       }
     }
@@ -1141,7 +1141,7 @@ const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) can
       );
       if (!detail.ok) continue;
       const rec = (await detail.json()) as { relations?: Array<{ url?: { resource?: string } }> };
-      for (const rel of rec.relations ?? []) pushVid(extractyoutubeId(rel.url?.resource));
+      for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
     }
   } catch {
       /* MusicBrainz unavailable — regular search candidates still work */
