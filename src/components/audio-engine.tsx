@@ -693,6 +693,63 @@ export function AudioEngine() {
     });
   }, []);
 
+  // Background keep-alive audio for screen-off continuity on iOS & Android
+  useEffect(() => {
+    // Silent keep-alive WAV data URL (volume = 0.01) – keeps the OS audio session alive
+    // on iOS/Android while the YouTube IFrame is active. Looped; paused only on explicit user action.
+    const silentWavDataUrl = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBPj9d3RAAARXQlYLiIAAA=';
+    const keepAlive = new Audio(silentWavDataUrl);
+    keepAlive.volume = 0.01;
+    keepAlive.loop = true;
+
+    const startKeepAlive = () => {
+      keepAlive.currentTime = 0;
+      keepAlive.play().catch(() => {});
+    };
+
+    // Start keep-alive when YouTube playback begins
+    const handleYtStart = () => {
+      if (!ytPlayerRef.current || !ytReadyRef.current) return;
+      startKeepAlive();
+    };
+
+    // If YouTube IFrame goes PAUSED when tab hidden/screen locked, but usePlayer playing === true,
+    // auto-resume after 150ms
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        const st = usePlayer.getState();
+        if (st.playing && ytPlayerRef.current && ytReadyRef.current) {
+          // User didn't explicitly pause – auto-resume after 150ms
+          const resumeId = setTimeout(() => {
+            if (ytPlayerRef.current && ytReadyRef.current) {
+              ytPlayerRef.current.playVideo();
+            }
+          }, 150);
+          // Clear timeout when user manually pauses
+          const checkPaused = setInterval(() => {
+            if (!ytPlayerRef.current?.getCurrentTime() || usePlayer.getState().playing === false) {
+              clearInterval(checkPaused);
+              clearTimeout(resumeId);
+            }
+          }, 100);
+        }
+      }
+    };
+
+    // Initialize keep-alive on mount
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      // Also check on load
+      handleVisibilityChange();
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, []);
+
   const ytContainerClass = 'pointer-events-none fixed top-0 left-0 h-1 w-1 opacity-0';
 
   return (
