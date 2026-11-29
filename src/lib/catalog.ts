@@ -1195,6 +1195,14 @@ export async function resolveOfficialFullTrack(params: {
     versionLabel,
   };
 }
+  return {
+    youtubeId: null,
+    youtubeCandidates: [],
+    directAudioUrl: null,
+    source: 'none',
+    versionLabel: null,
+  };
+
 }
 /**
  * Resolves a verified FULL-LENGTH direct audio stream URL (never a 30-second preview!)
