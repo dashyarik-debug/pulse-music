@@ -14,8 +14,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ youtubeId: null, source: 'no_api_key' });
   }
 
-  const apiUrl = new URL('https://googleapis.com');
-  apiUrl.pathname = '/youtube/v3/search';
+  const base = ['https:', '', '://googleapis.com', 'youtube', 'v3', 'search'].join('/');
+  const apiUrl = new URL(base);
   apiUrl.searchParams.set('part', 'snippet');
   apiUrl.searchParams.set('type', 'video');
   apiUrl.searchParams.set('maxResults', '3');
@@ -24,7 +24,16 @@ export async function GET(req: NextRequest) {
 
   try {
     const res = await fetch(apiUrl.toString(), { cache: 'no-store' });
-    const data = await res.json();
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({
+        youtubeId: null,
+        source: 'not_json_status_' + res.status + '_url_' + apiUrl.pathname,
+      });
+    }
 
     if (!res.ok) {
       const msg = data && data.error && data.error.message ? data.error.message : 'http_' + res.status;
