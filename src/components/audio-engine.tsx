@@ -9,106 +9,106 @@ type AudioEngineProps = {
   initialTrackId?: string;
 };
 
-const PIPED_CLIENTS = [
-  'https://kavin.rocks',
-  'https://adminforge.de',
-  'https://private.coffee',
-  'https://leptons.xyz',
-  'https://garudalinux.org',
-];
-
-async function fetchJsonWithTimeout(url: string, ms = 4500) {
-  const ctrl = new AbortController();
-  const id = setTimeout(() => ctrl.abort(), ms);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(id);
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: string | HTMLElement,
+        opts: {
+          height?: string | number;
+          width?: string | number;
+          videoId?: string;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: (e: { target: YTPlayer }) => void;
+            onStateChange?: (e: { data: number; target: YTPlayer }) => void;
+            onError?: () => void;
+          };
+        }
+      ) => YTPlayer;
+    };
+    onYouTubeIframeAPIReady?: () => void;
   }
 }
 
-async function resolveClientFullStream(
-  artist: string,
-  title: string,
-  knownYtId?: string | null
-): Promise<string | null> {
-  const query = `${artist} ${title}`.trim();
+type YTPlayer = {
+  loadVideoById: (videoId: string) => void;
+  cueVideoById: (videoId: string) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
+  setVolume: (volume: number) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+};
 
-  // 1) JioSaavn (прямые 320kbps AAC/MP4 ссылки, работают в фоне на iOS)
+let ytApiPromise: Promise<void> | null = null;
+
+function ensureYouTubeApi(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<void>((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (prev) prev();
+      resolve();
+    };
+    if (!document.querySelector('script[src*="://youtube.com"]')) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.://youtube.com';
+      document.head.appendChild(tag);
+    }
+  });
+
+  return ytApiPromise;
+}
+
+// Поиск youtubeId напрямую из браузера пользователя (обходит блокировки IP Vercel)
+async function findYoutubeIdClientSide(trackId: string, artist: string, title: string): Promise<string | null> {
+  const query = `${artist} - ${title} official audio`.trim();
+
+  // 1) Пробуем серверный /api/yt-id
   try {
-    const saavn = await fetchJsonWithTimeout(
-      `https://saavn.dev{encodeURIComponent(query)}&limit=5`,
-      4500
-    );
-    const results = saavn?.data?.results;
-    if (Array.isArray(results) && results.length > 0) {
-      const normTitle = title.toLowerCase().replace(/\(.*?\)/g, '').trim();
-      const match =
-        results.find((r: { name?: string }) => r.name?.toLowerCase().includes(normTitle)) ??
-        results.at(0);
-      const urls: Array<{ quality?: string; url?: string }> = match?.downloadUrl ?? [];
-      const best = urls.at(-1)?.url || urls.at(0)?.url;
-      if (best) return best;
+    const params = new URLSearchParams({ trackId, artist, title });
+    const res = await fetch(`/api/yt-id?${params.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.youtubeId) return data.youtubeId;
     }
   } catch {
     // ignore
   }
 
-  // 2) Audius (прямые открытые MP3-потоки)
-  try {
-    const audius = await fetchJsonWithTimeout(
-      `https://audius.co{encodeURIComponent(query)}&app_name=pulse_music`,
-      4500
-    );
-    const list = audius?.data;
-    const track = Array.isArray(list) ? list.at(0) : null;
-    if (track?.id) {
-      return `https://audius.co{encodeURIComponent(track.id)}/stream?app_name=pulse_music`;
-    }
-  } catch {
-    // ignore
-  }
+  // 2) Клиентский поиск через публичные Invidious / Piped API напрямую с устройства
+  const searchUrls = [
+    `https://nadeko.net{encodeURIComponent(query)}&type=video`,
+    `https://fdn.fr{encodeURIComponent(query)}&type=video`,
+    `https://artemislena.eu{encodeURIComponent(query)}&type=video`,
+    `https://kavin.rocks{encodeURIComponent(query)}&filter=music_songs`,
+    `https://adminforge.de{encodeURIComponent(query)}&filter=music_songs`,
+    `https://private.coffee{encodeURIComponent(query)}&filter=music_songs`,
+  ];
 
-  // 3) Определяем videoId через серверный /api/yt-id или клиентский Piped
-  let vid = knownYtId || null;
-  if (!vid) {
+  for (const url of searchUrls) {
     try {
-      const ytRes = await fetchJsonWithTimeout(
-        `/api/yt-id?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`,
-        5000
-      );
-      vid = ytRes?.youtubeId || null;
-    } catch {
-      // ignore
-    }
-  }
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!res.ok) continue;
+      const json = await res.json();
 
-  // 4) Запрос аудиопотока напрямую с устройства через Piped API
-  for (const base of PIPED_CLIENTS) {
-    try {
-      if (!vid) {
-        const search = await fetchJsonWithTimeout(
-          `${base}/search?q=${encodeURIComponent(`${artist} - ${title} official audio`)}&filter=music_songs`,
-          4000
-        );
-        const items = search?.items;
-        const firstUrl: string | undefined = Array.isArray(items) ? items.at(0)?.url : undefined;
-        vid = firstUrl?.split('v=')?.at(1) || null;
+      // Формат Invidious (массив объектов с videoId)
+      if (Array.isArray(json) && json.at(0)?.videoId) {
+        return json.at(0).videoId;
       }
-      if (!vid) continue;
-
-      const streamData = await fetchJsonWithTimeout(`${base}/streams/${encodeURIComponent(vid)}`, 4500);
-      const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> =
-        streamData?.audioStreams ?? [];
-      const mp4List = streams
-        .filter((s) => s.url && s.mimeType?.includes('audio/mp4'))
-        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-      const bestStream = mp4List.at(0);
-      if (bestStream?.url) return bestStream.url;
+      // Формат Piped ({ items: [{ url: '/watch?v=...' }] })
+      const firstUrl: string | undefined = Array.isArray(json?.items) ? json.items.at(0)?.url : undefined;
+      const vid = firstUrl?.split('v=')?.at(1);
+      if (vid && vid.length === 11) return vid;
     } catch {
       continue;
     }
@@ -119,6 +119,10 @@ async function resolveClientFullStream(
 
 export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayer | null>(null);
+  const ytReadyRef = useRef<boolean>(false);
+  const modeRef = useRef<'none' | 'local' | 'yt'>('none');
   const objectUrlRef = useRef<string | null>(null);
   const loadedTrackKeyRef = useRef<string | undefined>(undefined);
   const requestSeqRef = useRef<number>(0);
@@ -129,32 +133,101 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const pendingSeek = usePlayer((s) => s.pendingSeek);
   const streamNonce = usePlayer((s) => s.streamNonce);
 
-  useEffect(() => {
+  const stopAllSources = () => {
     const audio = audioRef.current;
-    if (!audio) return;
-
-    const seq = ++requestSeqRef.current;
-
-    audio.pause();
-    audio.currentTime = 0;
-
+    if (audio) {
+      try {
+        audio.pause();
+        audio.currentTime = 0;
+        audio.removeAttribute('src');
+        audio.load();
+      } catch {
+        // ignore
+      }
+    }
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
+    const yt = ytPlayerRef.current;
+    if (yt && ytReadyRef.current) {
+      try {
+        yt.stopVideo();
+      } catch {
+        // ignore
+      }
+    }
+    modeRef.current = 'none';
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      await ensureYouTubeApi();
+      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
+
+      ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
+        height: 1,
+        width: 1,
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+        },
+        events: {
+          onReady: (e) => {
+            ytReadyRef.current = true;
+            e.target.setVolume(Math.round(usePlayer.getState().volume * 100));
+          },
+          onStateChange: (e) => {
+            if (modeRef.current !== 'yt') return;
+            if (e.data === 0) {
+              const state = usePlayer.getState();
+              if (state.repeat === 'one') {
+                e.target.seekTo(0, true);
+                e.target.playVideo();
+              } else {
+                state.next({ auto: true });
+              }
+            }
+          },
+          onError: () => {
+            if (modeRef.current !== 'yt') return;
+            usePlayer.getState().setPlaybackError('Видео недоступно для встраивания');
+            usePlayer.getState().setPlaying(false);
+          },
+        },
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const seq = ++requestSeqRef.current;
 
     if (!current) {
-      audio.removeAttribute('src');
-      audio.load();
+      stopAllSources();
       loadedTrackKeyRef.current = undefined;
       return;
     }
 
     const trackKey = `${current.id}:${streamNonce}`;
-    if (loadedTrackKeyRef.current === trackKey && audio.src) {
+    if (loadedTrackKeyRef.current === trackKey && modeRef.current !== 'none') {
       return;
     }
     loadedTrackKeyRef.current = trackKey;
+
+    stopAllSources();
 
     (async () => {
       try {
@@ -164,45 +237,63 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         const saved = await idbGetTrack(current.id).catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
-        if (saved) {
+        if (saved && audioRef.current) {
           const url = URL.createObjectURL(saved);
           objectUrlRef.current = url;
-          audio.src = url;
-          audio.load();
+          modeRef.current = 'local';
+          audioRef.current.src = url;
+          audioRef.current.load();
           usePlayer.getState().setResolvingFull(false);
           usePlayer.getState().resetAutoSkip();
           if (usePlayer.getState().playing) {
-            await audio.play().catch(() => {});
+            await audioRef.current.play().catch(() => {});
           }
           return;
         }
 
-        const streamUrl = await resolveClientFullStream(
-          current.artist ?? '',
-          current.title ?? '',
-          current.youtubeId
-        );
+        const videoId =
+          current.youtubeId ||
+          (await findYoutubeIdClientSide(current.id, current.artist ?? '', current.title ?? ''));
         if (seq !== requestSeqRef.current) return;
 
         usePlayer.getState().setResolvingFull(false);
 
-        if (!streamUrl) {
-          usePlayer.getState().setPlaybackError('Не удалось найти полный поток для этого трека');
+        if (!videoId) {
+          usePlayer.getState().setPlaybackError('Трек не найден в каталоге YouTube');
           usePlayer.getState().setPlaying(false);
           return;
         }
 
-        audio.src = streamUrl;
-        audio.load();
+        await ensureYouTubeApi();
+        if (seq !== requestSeqRef.current) return;
+
+        let tries = 0;
+        while ((!ytPlayerRef.current || !ytReadyRef.current) && tries < 40) {
+          await new Promise((r) => setTimeout(r, 100));
+          if (seq !== requestSeqRef.current) return;
+          tries++;
+        }
+
+        const yt = ytPlayerRef.current;
+        if (!yt || !ytReadyRef.current) {
+          usePlayer.getState().setPlaybackError('Плеер не готов, нажмите Play ещё раз');
+          usePlayer.getState().setPlaying(false);
+          return;
+        }
+
+        modeRef.current = 'yt';
         usePlayer.getState().resetAutoSkip();
+        yt.setVolume(Math.round(usePlayer.getState().volume * 100));
 
         if (usePlayer.getState().playing) {
-          await audio.play().catch(() => {});
+          yt.loadVideoById(videoId);
+        } else {
+          yt.cueVideoById(videoId);
         }
       } catch {
         if (seq === requestSeqRef.current) {
           usePlayer.getState().setResolvingFull(false);
-          usePlayer.getState().setPlaybackError('Ошибка воспроизведения');
+          usePlayer.getState().setPlaybackError('Ошибка загрузки трека');
           usePlayer.getState().setPlaying(false);
         }
       }
@@ -210,127 +301,131 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   }, [current, streamNonce]);
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !current) return;
+    if (!current) return;
 
-    if (playing) {
-      if (audio.src) {
-        audio.play().catch(() => {});
-      }
-    } else {
-      audio.pause();
-    }
-  }, [playing, current]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (audio) {
-      audio.volume = Math.max(0, Math.min(1, volume));
-    }
-  }, [volume]);
-
-  useEffect(() => {
-    if (pendingSeek === null) return;
-    const audio = audioRef.current;
-    if (audio && Number.isFinite(pendingSeek)) {
-      try {
-        audio.currentTime = pendingSeek;
-      } catch {
-        // ignore
-      }
-    }
-    usePlayer.getState().clearSeek();
-  }, [pendingSeek]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const onTimeUpdate = () => {
-      const dur =
-        Number.isFinite(audio.duration) && audio.duration > 0
-          ? audio.duration
-          : usePlayer.getState().duration;
-      usePlayer.getState().setTime(audio.currentTime || 0, dur || 0);
-    };
-
-    const onLoadedMetadata = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        usePlayer.getState().setTime(audio.currentTime || 0, audio.duration);
-      }
-    };
-
-    const onEnded = () => {
-      const state = usePlayer.getState();
-      if (state.repeat === 'one') {
-        audio.currentTime = 0;
-        audio.play().catch(() => {});
+    if (modeRef.current === 'local' && audioRef.current) {
+      if (playing) {
+        audioRef.current.play().catch(() => {});
       } else {
-        state.next({ auto: true });
+        audioRef.current.pause();
       }
-    };
-
-    const onError = () => {
-      usePlayer.getState().setResolvingFull(false);
-      usePlayer.getState().setPlaying(false);
-    };
-
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('loadedmetadata', onLoadedMetadata);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onError);
-
-    return () => {
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('error', onError);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!current || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-
-    try {
-      const raw = current.artworkLarge || current.artwork;
-      const proxied = raw ? tunnelImageUrl(raw) : undefined;
-      const artwork = proxied
-        ? [
-            { src: proxied, sizes: '256x256', type: 'image/jpeg' },
-            { src: proxied, sizes: '512x512', type: 'image/jpeg' },
-          ]
-        : [
-            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          ];
-
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: current.versionLabel ? `${current.title} (${current.versionLabel})` : current.title,
-        artist: current.artist,
-        album: current.album || 'Pulse',
-        artwork,
-      });
-    } catch {
-      // ignore
-    }
-
-    const p = () => usePlayer.getState();
-    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
+    } else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
       try {
-        navigator.mediaSession.setActionHandler(action, handler);
-      } catch {
-        // unsupported
-      }
-    };
-
-    safeSet('play', () => {
-      p().setPlaying(true);
-      audioRef.current?.play().catch(() => {});
-    });
-    safeSet('pause', () => {
-      p().setPlaying(false);
-audioRef.current?.pause();
+        if (playing) {
+          ytPlayerRef.current.playVideo();
+        } else {
+          ytPlayerRef.current.pauseVideo();
+        }
+} catch {
+// ignore
+}
+}
+}, [playing, current]);
+useEffect(() => {
+const clamped = Math.max(0, Math.min(1, volume));
+if (audioRef.current) {
+audioRef.current.volume = clamped;
+}
+if (ytPlayerRef.current && ytReadyRef.current) {
+try {
+ytPlayerRef.current.setVolume(Math.round(clamped * 100));
+} catch {
+// ignore
+}
+}
+}, [volume]);
+useEffect(() => {
+if (pendingSeek === null) return;
+if (Number.isFinite(pendingSeek)) {
+if (modeRef.current === 'local' && audioRef.current) {
+try {
+audioRef.current.currentTime = pendingSeek;
+} catch {
+// ignore
+}
+} else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
+try {
+ytPlayerRef.current.seekTo(pendingSeek, true);
+} catch {
+// ignore
+}
+}
+}
+usePlayer.getState().clearSeek();
+}, [pendingSeek]);
+useEffect(() => {
+const timer = setInterval(() => {
+if (modeRef.current !== 'yt' || !ytPlayerRef.current || !ytReadyRef.current) return;
+try {
+const cur = ytPlayerRef.current.getCurrentTime() || 0;
+const dur = ytPlayerRef.current.getDuration() || usePlayer.getState().duration || 0;
+if (dur > 0) {
+usePlayer.getState().setTime(cur, dur);
+}
+} catch {
+// ignore
+}
+}, 500);
+const audio = audioRef.current;
+const onTimeUpdate = () => {
+if (modeRef.current !== 'local' || !audio) return;
+const dur =
+Number.isFinite(audio.duration) && audio.duration > 0
+? audio.duration
+: usePlayer.getState().duration;
+usePlayer.getState().setTime(audio.currentTime || 0, dur || 0);
+};
+const onEnded = () => {
+if (modeRef.current !== 'local' || !audio) return;
+const state = usePlayer.getState();
+if (state.repeat === 'one') {
+audio.currentTime = 0;
+audio.play().catch(() => {});
+} else {
+state.next({ auto: true });
+}
+};
+audio?.addEventListener('timeupdate', onTimeUpdate);
+audio?.addEventListener('ended', onEnded);
+return () => {
+clearInterval(timer);
+audio?.removeEventListener('timeupdate', onTimeUpdate);
+audio?.removeEventListener('ended', onEnded);
+};
+}, []);
+useEffect(() => {
+if (!current || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+try {
+const raw = current.artworkLarge || current.artwork;
+const proxied = raw ? tunnelImageUrl(raw) : undefined;
+const artwork = proxied
+? [
+{ src: proxied, sizes: '256x256', type: 'image/jpeg' },
+{ src: proxied, sizes: '512x512', type: 'image/jpeg' },
+]
+: [
+{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+];
+navigator.mediaSession.metadata = new MediaMetadata({
+title: current.versionLabel ? ${current.title} (${current.versionLabel}) : current.title,
+artist: current.artist,
+album: current.album || 'Pulse',
+artwork,
 });
+} catch {
+// ignore
+}
+const p = () => usePlayer.getState();
+const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
+try {
+navigator.mediaSession.setActionHandler(action, handler);
+} catch {
+// unsupported
+}
+};
+safeSet('play', () => p().setPlaying(true));
+safeSet('pause', () => p().setPlaying(false));
 safeSet('previoustrack', () => p().prev());
 safeSet('nexttrack', () => p().next());
 safeSet('seekto', (d) => {
@@ -345,5 +440,9 @@ if (found) {
 usePlayer.getState().playTrack(found);
 }
 }, [initialTrackId]);
-return <audio ref={audioRef} preload="auto" playsInline />;
+return (
+<div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}><audio ref={audioRef} preload="auto" playsInline />
+      <div ref={ytContainerRef} />
+    </div>
+);
 }
