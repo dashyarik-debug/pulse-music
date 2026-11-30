@@ -78,15 +78,14 @@ export async function GET(req: NextRequest) {
   const durationSec = Number(searchParams.get('duration') ?? 0) || undefined;
   let videoId = searchParams.get('ytId') || null;
 
-  if (!videoId && (artist || title)) {
-    const resolved = await resolveOfficialFullTrack({
-      artist,
-      title,
-      album,
-      durationSec,
-    });
-    videoId = resolved.youtubeId;
-  }
+  const resolved = await resolveOfficialFullTrack({
+  trackId: `${artist}-${title}`,
+  artist,
+  title,
+  durationSec,
+});
+videoId = resolved.youtubeId;
+  
 
   if (!videoId) {
     return NextResponse.json({ error: 'Track not found' }, { status: 404 });
