@@ -59,8 +59,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         const saved = await idbGetTrack(current.id).catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
-        if (saved?.blob) {
-          const url = URL.createObjectURL(saved.blob);
+        if (saved) {
+          const url = URL.createObjectURL(saved);
           objectUrlRef.current = url;
           audio.src = url;
           audio.load();
