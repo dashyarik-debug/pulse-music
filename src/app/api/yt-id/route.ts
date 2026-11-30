@@ -1,38 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-async function searchOfficialYouTubeApi(query: string): Promise<string | null> {
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) return null;
-
-  try {
-    const url = `https://googleapis.com{encodeURIComponent(
-      query
-    )}&key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const firstId = data?.items?.at(0)?.id?.videoId;
-    return typeof firstId === 'string' && firstId.length === 11 ? firstId : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const artist = (searchParams.get('artist') ?? '').trim();
-  const title = (searchParams.get('title') ?? '').trim();
+  const artist = (searchParams.get('artist') || '').trim();
+  const title = (searchParams.get('title') || '').trim();
 
   if (!artist && !title) {
     return NextResponse.json({ youtubeId: null, source: 'missing_params' });
   }
 
-  const query = `${artist} - ${title} official audio`.trim();
-  const youtubeId = await searchOfficialYouTubeApi(query);
+  const apiKey = process.env.YOUTUBE_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ youtubeId: null, source: 'no_api_key' });
+  }
 
-  return NextResponse.json({
-    youtubeId: youtubeId ?? null,
-    directAudioUrl: null,
-    source: youtubeId ? 'youtube_v3' : process.env.YOUTUBE_API_KEY ? 'not_found' : 'no_api_key',
-  });
+  const query = encodeURIComponent(artist + ' - ' + title);
+  const key = encodeURIComponent(apiKey);
+  const url = 'https://googleapis.com' + query + '&key=' + key;
+
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    const data = await res.json();
+
+    if (!res.ok) {
+      const msg = data && data.error && data.error.message ? data.error.message : 'http_' + res.status;
+      return NextResponse.json({ youtubeId: null, source: msg });
+    }
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const first = items.shift();
+    const videoId = first && first.id && first.id.videoId ? first.id.videoId : null;
+
+    return NextResponse.json({
+      youtubeId: videoId,
+      directAudioUrl: null,
+      source: videoId ? 'youtube_v3' : 'empty_items',
+    });
+  } catch (e) {
+    return NextResponse.json({
+      youtubeId: null,
+      source: e instanceof Error ? e.message : 'fetch_error',
+    });
+  }
 }
