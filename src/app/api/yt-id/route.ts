@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ youtubeId: null, source: 'no_api_key' });
   }
 
-  const base = ['https:', '', '://googleapis.com', 'youtube', 'v3', 'search'].join('/');
+  const base = ['https:', '', 'www.googleapis.com', 'youtube', 'v3', 'search'].join('/');
   const apiUrl = new URL(base);
   apiUrl.searchParams.set('part', 'snippet');
   apiUrl.searchParams.set('type', 'video');
