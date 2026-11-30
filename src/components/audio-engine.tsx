@@ -4,7 +4,6 @@ import { useEffect, useRef } from 'react';
 import { useLibrary, usePlayer } from '@/store/app';
 import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
-import type { Track } from '@/lib/types';
 
 type AudioEngineProps = {
   initialTrackId?: string;
@@ -16,19 +15,20 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const loadedTrackKeyRef = useRef<string | undefined>(undefined);
   const requestSeqRef = useRef<number>(0);
 
-  const current = usePlayer((s) => s.current);
-  const isPlaying = usePlayer((s) => s.isPlaying);
+  const current = usePlayer((s) => (s.index >= 0 ? s.queue[s.index] : undefined));
+  const playing = usePlayer((s) => s.playing);
   const volume = usePlayer((s) => s.volume);
   const pendingSeek = usePlayer((s) => s.pendingSeek);
+  const streamNonce = usePlayer((s) => s.streamNonce);
 
-  // 1. Загрузка трека при смене current
+  // 1. Загрузка полного аудиопотока при смене трека
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const seq = ++requestSeqRef.current;
 
-    // Мгновенно глушим предыдущий трек перед запуском нового
+    // Мгновенно останавливаем предыдущий трек, чтобы исключить наложение звука
     audio.pause();
     audio.currentTime = 0;
 
@@ -44,7 +44,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       return;
     }
 
-    const trackKey = `${current.id}:${current.title}:${current.artist}`;
+    const trackKey = `${current.id}:${streamNonce}`;
     if (loadedTrackKeyRef.current === trackKey && audio.src) {
       return;
     }
@@ -52,7 +52,10 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
 
     (async () => {
       try {
-        // Сначала проверяем скачанный трек в IndexedDB
+        usePlayer.getState().setResolvingFull(true);
+        usePlayer.getState().setPlaybackError(null);
+
+        // 1) Проверяем скачанный офлайн-файл в IndexedDB
         const saved = await idbGetTrack(current.id).catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
@@ -61,18 +64,19 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           objectUrlRef.current = url;
           audio.src = url;
           audio.load();
-          if (usePlayer.getState().isPlaying) {
+          usePlayer.getState().setResolvingFull(false);
+          usePlayer.getState().resetAutoSkip();
+          if (usePlayer.getState().playing) {
             await audio.play().catch(() => {});
           }
           return;
         }
 
-        // Иначе запрашиваем полный поток через /api/stream
+        // 2) Запрашиваем полный аудиопоток с сервера через /api/stream
         const params = new URLSearchParams({
           artist: current.artist ?? '',
           title: current.title ?? '',
         });
-        if (current.album) params.set('album', current.album);
         if (current.duration) params.set('duration', String(Math.round(current.duration)));
         if (current.youtubeId) params.set('ytId', current.youtubeId);
 
@@ -82,38 +86,44 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         const data = await res.json().catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
+        usePlayer.getState().setResolvingFull(false);
+
         if (!res.ok || !data?.url) {
+          usePlayer.getState().setPlaybackError('Не удалось загрузить полный трек');
           usePlayer.getState().setPlaying(false);
           return;
         }
 
         audio.src = data.url;
         audio.load();
+        usePlayer.getState().resetAutoSkip();
 
-        if (usePlayer.getState().isPlaying) {
+        if (usePlayer.getState().playing) {
           await audio.play().catch(() => {});
         }
       } catch {
         if (seq === requestSeqRef.current) {
+          usePlayer.getState().setResolvingFull(false);
+          usePlayer.getState().setPlaybackError('Ошибка воспроизведения');
           usePlayer.getState().setPlaying(false);
         }
       }
     })();
-  }, [current]);
+  }, [current, streamNonce]);
 
   // 2. Управление Play / Pause
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !current) return;
 
-    if (isPlaying) {
+    if (playing) {
       if (audio.src) {
         audio.play().catch(() => {});
       }
     } else {
       audio.pause();
     }
-  }, [isPlaying, current]);
+  }, [playing, current]);
 
   // 3. Громкость
   useEffect(() => {
@@ -137,18 +147,21 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     usePlayer.getState().clearSeek();
   }, [pendingSeek]);
 
-  // 5. События <audio> (время, длительность, автопереключение следующего трека)
+  // 5. События HTML5 <audio>
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const onTimeUpdate = () => {
-      usePlayer.getState().setProgress(audio.currentTime || 0, audio.duration || 0);
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : usePlayer.getState().duration;
+      usePlayer.getState().setTime(audio.currentTime || 0, dur || 0);
     };
 
     const onLoadedMetadata = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        usePlayer.getState().setProgress(audio.currentTime || 0, audio.duration);
+        usePlayer.getState().setTime(audio.currentTime || 0, audio.duration);
       }
     };
 
@@ -158,11 +171,12 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         audio.currentTime = 0;
         audio.play().catch(() => {});
       } else {
-        state.next();
+        state.next({ auto: true });
       }
     };
 
     const onError = () => {
+      usePlayer.getState().setResolvingFull(false);
       usePlayer.getState().setPlaying(false);
     };
 
@@ -179,7 +193,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     };
   }, []);
 
-  // 6. MediaSession API для экрана блокировки iOS и Android
+  // 6. MediaSession API для фоновой работы с выключенным экраном на iOS и Android
   useEffect(() => {
     if (!current || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
@@ -234,7 +248,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   useEffect(() => {
     if (!initialTrackId) return;
     const lib = useLibrary.getState();
-    const found = lib.likedTracks?.find((t: Track) => t.id === initialTrackId);
+    const found = lib.likes?.[initialTrackId]?.track;
     if (found) {
       usePlayer.getState().playTrack(found);
     }
