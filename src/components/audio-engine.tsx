@@ -408,7 +408,7 @@ const artwork = proxied
 { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
 ];
 navigator.mediaSession.metadata = new MediaMetadata({
-title: current.versionLabel ? ${current.title} (${current.versionLabel}) : current.title,
+      title: current.versionLabel ? current.title + ' (' + current.versionLabel + ')' : current.title,
 artist: current.artist,
 album: current.album || 'Pulse',
 artwork,
