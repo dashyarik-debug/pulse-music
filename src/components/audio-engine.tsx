@@ -245,5 +245,5 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       p().seek(Math.min(max, p().currentTime + offset));
     });
   }, []);
+  return <audio ref={audioRef} preload="auto" playsInline />;
 }
-  }, [current]);
