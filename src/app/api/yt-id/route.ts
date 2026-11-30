@@ -14,12 +14,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ youtubeId: null, source: 'no_api_key' });
   }
 
-  const query = encodeURIComponent(artist + ' - ' + title);
-  const key = encodeURIComponent(apiKey);
-  const url = 'https://googleapis.com' + query + '&key=' + key;
+  const apiUrl = new URL('https://googleapis.com');
+  apiUrl.pathname = '/youtube/v3/search';
+  apiUrl.searchParams.set('part', 'snippet');
+  apiUrl.searchParams.set('type', 'video');
+  apiUrl.searchParams.set('maxResults', '3');
+  apiUrl.searchParams.set('q', artist + ' - ' + title);
+  apiUrl.searchParams.set('key', apiKey);
 
   try {
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetch(apiUrl.toString(), { cache: 'no-store' });
     const data = await res.json();
 
     if (!res.ok) {
