@@ -1,81 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const PIPED_INSTANCES = [
-'https://pipedapi.kavin.rocks',
-'https://pipedapi.adminforge.de',
-'https://api.piped.private.coffee',
-'https://pipedapi.leptons.xyz', 
-];
-
-async function getAudioStreamUrl(videoId: string): Promise<string | null> {
-  for (const base of PIPED_INSTANCES) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4500);
-      const res = await fetch(base + '/streams/' + encodeURIComponent(videoId), {
-        signal: ctrl.signal,
-        cache: 'no-store',
-      });
-      clearTimeout(t);
-      if (!res.ok) continue;
-      const data = await res.json();
-      const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> = data?.audioStreams ?? [];
-      const sorted = streams
-        .filter((s) => s.url && (s.mimeType?.includes('audio/mp4') || s.mimeType?.includes('audio/webm')))
-        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-      const best = sorted.at(0);
-      if (best?.url) return best.url;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const directUrl = searchParams.get('url');
   const artist = (searchParams.get('artist') || '').trim();
   const title = (searchParams.get('title') || '').trim();
-  let videoId = searchParams.get('ytId') || null;
 
-  let audioUrl = directUrl;
+  if (!artist && !title) {
+    return NextResponse.json({ youtubeId: null, source: 'missing_params' });
+  }
 
-  if (!audioUrl) {
-    if (!videoId && (artist || title)) {
-      const origin = new URL(req.url).origin;
-      const ytRes = await fetch(
-        origin + '/api/yt-id?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title),
-        { cache: 'no-store' }
-      ).catch(() => null);
-      const ytData = ytRes ? await ytRes.json().catch(() => null) : null;
-      videoId = ytData?.youtubeId || null;
+  const apiKey = process.env.YOUTUBE_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ youtubeId: null, source: 'no_api_key' });
+  }
+
+  const base = ['https:', '', 'www.googleapis.com', 'youtube', 'v3', 'search'].join('/');
+  const apiUrl = new URL(base);
+  apiUrl.searchParams.set('part', 'snippet');
+  apiUrl.searchParams.set('type', 'video');
+  apiUrl.searchParams.set('maxResults', '3');
+  apiUrl.searchParams.set('q', artist + ' - ' + title);
+  apiUrl.searchParams.set('key', apiKey);
+
+  try {
+    const res = await fetch(apiUrl.toString(), { cache: 'no-store' });
+    const data = await res.json();
+
+    if (!res.ok) {
+      const msg = data?.error?.message || 'http_' + res.status;
+      return NextResponse.json({ youtubeId: null, source: msg });
     }
 
-    if (videoId) {
-      audioUrl = await getAudioStreamUrl(videoId);
-    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    const first = items.shift();
+    const videoId = first?.id?.videoId || null;
+
+    return NextResponse.json({
+      youtubeId: videoId,
+      directAudioUrl: null,
+      source: videoId ? 'youtube_v3' : 'empty_items',
+    });
+  } catch (e) {
+    return NextResponse.json({
+      youtubeId: null,
+      source: e instanceof Error ? e.message : 'fetch_error',
+    });
   }
-
-  if (!audioUrl) {
-    return NextResponse.json({ error: 'Audio stream unavailable' }, { status: 502 });
-  }
-
-  const upstream = await fetch(audioUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    },
-  });
-
-  if (!upstream.ok || !upstream.body) {
-    return NextResponse.json({ error: 'Failed to fetch audio' }, { status: 502 });
-  }
-
-  return new NextResponse(upstream.body, {
-    status: 200,
-    headers: {
-      'Content-Type': upstream.headers.get('Content-Type') || 'audio/mp4',
-      'Cache-Control': 'no-store',
-    },
-  });
 }
