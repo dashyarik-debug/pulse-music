@@ -179,7 +179,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           modestbranding: 1,
           playsinline: 1,
           rel: 0,
-          origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+          
         },
         events: {
           onReady: (e) => {
