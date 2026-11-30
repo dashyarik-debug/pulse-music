@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const YT_ID_REGEX = /(?:v=|\/embed\/|youtu\.be\/|\/vi\/|"videoId":")([a-zA-Z0-9_-]{11})/;
+const YT_WATCH_REGEX = /(?:youtube\.com\/watch\?v=|youtu\.be\/|"videoId":")([a-zA-Z0-9_-]{11})/;
 
 async function fetchTextTimeout(url: string, init?: RequestInit, ms = 4500): Promise<string | null> {
   const ctrl = new AbortController();
@@ -20,22 +20,61 @@ async function fetchTextTimeout(url: string, init?: RequestInit, ms = 4500): Pro
   }
 }
 
-// 1. YouTube InnerTube API (эмуляция мобильного клиента ANDROID — не блокируется как веб-скрапинг)
-async function searchViaInnerTube(query: string): Promise<string | null> {
+// 1. Поиск через Bing Videos (не блокирует IP Vercel, в HTML сразу лежат ссылки ://youtube.com...)
+async function searchViaBingVideos(query: string): Promise<string | null> {
+  const q = `site:://youtube.com ${query}`;
+  const html = await fetchTextTimeout(
+    `https://bing.com{encodeURIComponent(q)}&FORM=HDRSC4`,
+    {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    },
+    4500
+  );
+  if (!html) return null;
+  const decoded = html.replace(/&amp;/g, '&').replace(/%3D/gi, '=').replace(/%2F/gi, '/').replace(/%3F/gi, '?');
+  const match = decoded.match(YT_WATCH_REGEX);
+  return match?.at(1) ?? null;
+}
+
+// 2. Поиск через Yahoo Video Search (резерв без блокировок IP)
+async function searchViaYahooVideos(query: string): Promise<string | null> {
+  const q = `site:://youtube.com ${query}`;
+  const html = await fetchTextTimeout(
+    `https://yahoo.com{encodeURIComponent(q)}`,
+    {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+    },
+    4500
+  );
+  if (!html) return null;
+  const decoded = decodeURIComponent(html);
+  const match = decoded.match(YT_WATCH_REGEX);
+  return match?.at(1) ?? null;
+}
+
+// 3. YouTube InnerTube WEB_REMIX (YouTube Music API)
+async function searchViaYtMusic(query: string): Promise<string | null> {
   const text = await fetchTextTimeout(
     'https://youtube.com',
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Origin: 'https://youtube.com',
       },
       body: JSON.stringify({
         context: {
           client: {
-            clientName: 'ANDROID',
-            clientVersion: '19.09.37',
-            androidSdkVersion: 30,
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20240501.01.00',
             hl: 'en',
             gl: 'US',
           },
@@ -47,42 +86,6 @@ async function searchViaInnerTube(query: string): Promise<string | null> {
   );
   if (!text) return null;
   const match = text.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-  return match?.at(1) ?? null;
-}
-
-// 2. Публичные Invidious / Piped API поиска
-async function searchViaInvidious(query: string): Promise<string | null> {
-  const endpoints = [
-    `https://nadeko.net{encodeURIComponent(query)}&type=video`,
-    `https://fdn.fr{encodeURIComponent(query)}&type=video`,
-    `https://artemislena.eu{encodeURIComponent(query)}&type=video`,
-    `https://kavin.rocks{encodeURIComponent(query)}&filter=music_songs`,
-  ];
-
-  for (const url of endpoints) {
-    const text = await fetchTextTimeout(url, undefined, 3500);
-    if (!text) continue;
-    const match = text.match(YT_ID_REGEX);
-    if (match?.at(1)) return match.at(1)!;
-  }
-  return null;
-}
-
-// 3. Поиск через DuckDuckGo Lite (не блокирует IP Vercel, находит официальные клипы/аудио на YouTube)
-async function searchViaDuckDuckGo(query: string): Promise<string | null> {
-  const q = `site:://youtube.com ${query}`;
-  const html = await fetchTextTimeout(
-    `https://duckduckgo.com{encodeURIComponent(q)}`,
-    {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      },
-    },
-    4500
-  );
-  if (!html) return null;
-  const decoded = decodeURIComponent(html);
-  const match = decoded.match(/youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/);
   return match?.at(1) ?? null;
 }
 
@@ -98,9 +101,9 @@ export async function GET(req: NextRequest) {
   const query = `${artist} - ${title} official audio`.trim();
 
   const youtubeId =
-    (await searchViaInnerTube(query)) ??
-    (await searchViaInvidious(`${artist} ${title}`)) ??
-    (await searchViaDuckDuckGo(`${artist} ${title}`));
+    (await searchViaYtMusic(query)) ??
+    (await searchViaBingVideos(`${artist} ${title}`)) ??
+    (await searchViaYahooVideos(`${artist} ${title}`));
 
   return NextResponse.json({
     youtubeId: youtubeId ?? null,
