@@ -22,7 +22,7 @@ declare global {
           events?: {
             onReady?: (e: { target: YTPlayer }) => void;
             onStateChange?: (e: { data: number; target: YTPlayer }) => void;
-            onError?: () => void;
+            onError?: (e: { data?: number }) => void;
           };
         }
       ) => YTPlayer;
@@ -181,13 +181,19 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           rel: 0,
           
         },
-        events: {
+                events: {
           onReady: (e) => {
             ytReadyRef.current = true;
             e.target.setVolume(Math.round(usePlayer.getState().volume * 100));
+            if (usePlayer.getState().playing && modeRef.current === 'yt') {
+              e.target.playVideo();
+            }
           },
           onStateChange: (e) => {
             if (modeRef.current !== 'yt') return;
+            if (e.data === 5 && usePlayer.getState().playing) {
+              e.target.playVideo();
+            }
             if (e.data === 0) {
               const state = usePlayer.getState();
               if (state.repeat === 'one') {
@@ -198,12 +204,14 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
               }
             }
           },
-          onError: () => {
+          onError: (e: { data?: number }) => {
             if (modeRef.current !== 'yt') return;
-            usePlayer.getState().setPlaybackError('Видео недоступно для встраивания');
+            const code = e?.data ?? 'unknown';
+            usePlayer.getState().setPlaybackError('YouTube заблокировал видео (код ' + code + ')');
             usePlayer.getState().setPlaying(false);
           },
         },
+
       });
     })();
 
