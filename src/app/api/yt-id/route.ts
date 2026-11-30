@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
   const apiUrl = new URL(base);
   apiUrl.searchParams.set('part', 'snippet');
   apiUrl.searchParams.set('type', 'video');
+  apiUrL.searchParams.set('videoEmbeddable', 'true'); 
   apiUrl.searchParams.set('maxResults', '3');
   apiUrl.searchParams.set('q', artist + ' - ' + title);
   apiUrl.searchParams.set('key', apiKey);
