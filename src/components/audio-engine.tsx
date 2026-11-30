@@ -332,5 +332,5 @@ if (found) {
 usePlayer.getState().playTrack(found);
 }
 }, [initialTrackId]);
-return ;
+return <audio ref={audioRef} preload="auto" playsInline />;
 }
