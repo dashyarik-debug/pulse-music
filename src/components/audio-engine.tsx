@@ -246,4 +246,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     });
   }, []);
 }
-  }, [current]);
+  }, [current])
+  return <audio ref={audioRef} preload="auto" playsInline />;
+};
