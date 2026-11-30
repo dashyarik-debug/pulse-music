@@ -82,7 +82,7 @@ export async function GET(req: NextRequest) {
   trackId: `${artist}-${title}`,
   artist,
   title,
-  durationSec,
+  
 });
 videoId = resolved.youtubeId;
   
