@@ -14,6 +14,7 @@ const PIPED_CLIENTS = [
   'https://adminforge.de',
   'https://private.coffee',
   'https://leptons.xyz',
+  'https://garudalinux.org',
 ];
 
 async function fetchJsonWithTimeout(url: string, ms = 4500) {
@@ -30,11 +31,14 @@ async function fetchJsonWithTimeout(url: string, ms = 4500) {
   }
 }
 
-// 1. Поиск полного трека напрямую из браузера (без блокировок IP Vercel)
-async function resolveClientFullStream(artist: string, title: string, knownYtId?: string | null): Promise<string | null> {
+async function resolveClientFullStream(
+  artist: string,
+  title: string,
+  knownYtId?: string | null
+): Promise<string | null> {
   const query = `${artist} ${title}`.trim();
 
-  // А) Открытый каталог JioSaavn (прямые 320kbps AAC/MP4 ссылки без привязки к IP, работают на iOS в фоне)
+  // 1) JioSaavn (прямые 320kbps AAC/MP4 ссылки, работают в фоне на iOS)
   try {
     const saavn = await fetchJsonWithTimeout(
       `https://saavn.dev{encodeURIComponent(query)}&limit=5`,
@@ -44,22 +48,24 @@ async function resolveClientFullStream(artist: string, title: string, knownYtId?
     if (Array.isArray(results) && results.length > 0) {
       const normTitle = title.toLowerCase().replace(/\(.*?\)/g, '').trim();
       const match =
-        results.find((r: { name?: string }) => r.name?.toLowerCase().includes(normTitle)) ?? results[0];
+        results.find((r: { name?: string }) => r.name?.toLowerCase().includes(normTitle)) ??
+        results.at(0);
       const urls: Array<{ quality?: string; url?: string }> = match?.downloadUrl ?? [];
-      const best = urls[urls.length - 1]?.url || urls[0]?.url;
+      const best = urls.at(-1)?.url || urls.at(0)?.url;
       if (best) return best;
     }
   } catch {
     // ignore
   }
 
-  // Б) Открытый каталог Audius (прямые MP3-потоки)
+  // 2) Audius (прямые открытые MP3-потоки)
   try {
     const audius = await fetchJsonWithTimeout(
       `https://audius.co{encodeURIComponent(query)}&app_name=pulse_music`,
       4500
     );
-    const track = audius?.data?.[0];
+    const list = audius?.data;
+    const track = Array.isArray(list) ? list.at(0) : null;
     if (track?.id) {
       return `https://audius.co{encodeURIComponent(track.id)}/stream?app_name=pulse_music`;
     }
@@ -67,25 +73,42 @@ async function resolveClientFullStream(artist: string, title: string, knownYtId?
     // ignore
   }
 
-  // В) Клиентский поиск через Piped (с IP пользователя, а не Vercel)
+  // 3) Определяем videoId через серверный /api/yt-id или клиентский Piped
+  let vid = knownYtId || null;
+  if (!vid) {
+    try {
+      const ytRes = await fetchJsonWithTimeout(
+        `/api/yt-id?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`,
+        5000
+      );
+      vid = ytRes?.youtubeId || null;
+    } catch {
+      // ignore
+    }
+  }
+
+  // 4) Запрос аудиопотока напрямую с устройства через Piped API
   for (const base of PIPED_CLIENTS) {
     try {
-      let vid = knownYtId || null;
       if (!vid) {
         const search = await fetchJsonWithTimeout(
           `${base}/search?q=${encodeURIComponent(`${artist} - ${title} official audio`)}&filter=music_songs`,
           4000
         );
-        vid = search?.items?.[0]?.url?.split('v=')?.[1] || null;
+        const items = search?.items;
+        const firstUrl: string | undefined = Array.isArray(items) ? items.at(0)?.url : undefined;
+        vid = firstUrl?.split('v=')?.at(1) || null;
       }
       if (!vid) continue;
 
       const streamData = await fetchJsonWithTimeout(`${base}/streams/${encodeURIComponent(vid)}`, 4500);
-      const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> = streamData?.audioStreams ?? [];
-      const mp4 = streams
+      const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> =
+        streamData?.audioStreams ?? [];
+      const mp4List = streams
         .filter((s) => s.url && s.mimeType?.includes('audio/mp4'))
-        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
-      if (mp4?.url) return mp4.url;
+        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+      const bestStream = mp4List.at(0);
+      if (bestStream?.url) return bestStream.url;
     } catch {
       continue;
     }
@@ -100,20 +123,18 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const loadedTrackKeyRef = useRef<string | undefined>(undefined);
   const requestSeqRef = useRef<number>(0);
 
-  const current = usePlayer((s) => (s.index >= 0 ? s.queue[s.index] : undefined));
+  const current = usePlayer((s) => (s.index >= 0 ? s.queue.at(s.index) : undefined));
   const playing = usePlayer((s) => s.playing);
   const volume = usePlayer((s) => s.volume);
   const pendingSeek = usePlayer((s) => s.pendingSeek);
   const streamNonce = usePlayer((s) => s.streamNonce);
 
-  // 1. Загрузка полного трека при смене current
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const seq = ++requestSeqRef.current;
 
-    // Мгновенно останавливаем предыдущий трек, чтобы исключить наложение звука
     audio.pause();
     audio.currentTime = 0;
 
@@ -140,7 +161,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         usePlayer.getState().setResolvingFull(true);
         usePlayer.getState().setPlaybackError(null);
 
-        // 1) Проверяем скачанный офлайн-файл в IndexedDB
         const saved = await idbGetTrack(current.id).catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
@@ -157,7 +177,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        // 2) Ищем полный аудиопоток напрямую из браузера
         const streamUrl = await resolveClientFullStream(
           current.artist ?? '',
           current.title ?? '',
@@ -190,7 +209,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     })();
   }, [current, streamNonce]);
 
-  // 2. Управление Play / Pause
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !current) return;
@@ -204,7 +222,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     }
   }, [playing, current]);
 
-  // 3. Громкость
   useEffect(() => {
     const audio = audioRef.current;
     if (audio) {
@@ -212,7 +229,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     }
   }, [volume]);
 
-  // 4. Перемотка (Seek)
   useEffect(() => {
     if (pendingSeek === null) return;
     const audio = audioRef.current;
@@ -226,7 +242,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     usePlayer.getState().clearSeek();
   }, [pendingSeek]);
 
-  // 5. События HTML5 <audio>
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -273,7 +288,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     };
   }, []);
 
-  // 6. MediaSession API для экрана блокировки iOS и Android
   useEffect(() => {
     if (!current || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
@@ -315,15 +329,14 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     });
     safeSet('pause', () => {
       p().setPlaying(false);
-      audioRef.current?.pause();
-    });
-    safeSet('previoustrack', () => p().prev());
+audioRef.current?.pause();
+});
+safeSet('previoustrack', () => p().prev());
 safeSet('nexttrack', () => p().next());
 safeSet('seekto', (d) => {
 if (typeof d.seekTime === 'number') p().seek(d.seekTime);
 });
 }, [current]);
-// Автозапуск initialTrackId при открытии по ссылке
 useEffect(() => {
 if (!initialTrackId) return;
 const lib = useLibrary.getState();
