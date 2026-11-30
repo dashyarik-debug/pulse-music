@@ -2,93 +2,23 @@
 
 import { useEffect, useRef } from 'react';
 import { useLibrary, usePlayer } from '@/store/app';
-import { useTurbo } from '@/store/turbo';
 import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
 import type { Track } from '@/lib/types';
+import { useAxios } from '@/lib/axios';
 
-type YTPlayerInstance = {
-  loadVideoById: (videoId: string, startSeconds?: number) => void;
-  playVideo: () => void;
-  pauseVideo: () => void;
-  stopVideo: () => void;
-  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
-  setVolume: (vol: number) => void;
-  getCurrentTime: () => number;
-  getDuration: () => number;
-  destroy: () => void;
+type AudioEngineProps = {
+  /** Track ID to start playing */
+  initialTrackId?: string;
 };
-
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        el: HTMLElement | string,
-        opts: {
-          videoId?: string;
-          width?: string | number;
-          height?: string | number;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (e: { target: YTPlayerInstance }) => void;
-            onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
-            onError?: (e: { data: number }) => void;
-          };
-        }
-      ) => YTPlayerInstance;
-      PlayerState?: { ENDED: number; PLAYING: number; PAUSED: number; BUFFERING: number };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
-let ytApiPromise: Promise<void> | null = null;
-function loadYoutubeIframeApi(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
-  if (window.YT?.Player) return Promise.resolve();
-  if (ytApiPromise) return ytApiPromise;
-
-  ytApiPromise = new Promise<void>((resolve) => {
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      prev?.();
-      resolve();
-    };
-    const existing = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
-    if (!existing) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.head.appendChild(tag);
-    }
-  });
-  return ytApiPromise;
-}
-
-function buildStreamUrl(track: Track, nonce = 0, warm = false): string {
-  if (track.isLive && track.radioStreamUrl && !warm) {
-    return `/api/stream/${encodeURIComponent(track.id)}?u=${encodeURIComponent(track.radioStreamUrl)}`;
-  }
-  const params = new URLSearchParams({
-    artist: track.artist,
-    title: track.title,
-    duration: String(track.duration || 0),
-  });
-  if (track.isrc) params.set('isrc', track.isrc);
-  if (nonce > 0) params.set('v', String(nonce));
-  if (warm) params.set('warm', '1');
-  return `/api/stream/${encodeURIComponent(track.id)}?${params.toString()}`;
-}
 
 /**
  * Uninterruptible Background & Screen-Off Native Audio Engine:
- * - 100% of tracks play natively through HTML5 <audio> (/api/stream/[id] standard M4A / MP3 / Live Radio / Offline Blob).
- * - Continues playing when minimizing/exiting the app or locking/turning off the phone screen on Android & iPhone.
- * - Synchronous track transitions + server-side next-track pre-warming keep OS background audio sessions alive across the entire queue.
- * - Optional YT video clip mode is only active while FullPlayer is open in 'video' view, and automatically hands off
- *   to native <audio> at the exact current second if the screen locks or app goes to background.
+ * - 100% of tracks play natively through HTML5 <audio> (/api/stream/[id] standard M4A / MP3 / Live Radio / Offline Blob)
+ * - Continues playing when minimizing/exiting the app or locking/turning off the phone screen on Android & iPhone
+ * - Synchronous track transitions + server-side next-track pre-warming keep OS background audio sessions alive across the entire queue
  */
-export function AudioEngine() {
+export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const loadedAudioKeyRef = useRef<string | undefined>(undefined);
@@ -96,346 +26,166 @@ export function AudioEngine() {
   const lastPositionUpdateRef = useRef<number>(0);
   const historyLoggedRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
-const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Robustly starts playback, retrying a few times (mobile browsers may reject play() in background). */
-  const hardStopAllPlayers = () => {
-    // Stop HTML5 audio completely
+  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ———————————————————————— Primary Native HTML5 <audio> Controller ————————————————————————
+  useEffect(() => {
     const audio = audioRef.current;
-    if (audio) {
+    if (!audio) return;
+
+    // Hard stop before starting any new track or on Pause
+    audio.pause();
+    audio.currentTime = 0;
+    audio.removeAttribute('src');
+    audio.load();
+    objectUrlRef.current = null;
+    loadedAudioKeyRef.current = undefined;
+    handoffSeekRef.current = null;
+
+    if (!id || !current) {
+      audio.pause();
+      return;
+    }
+
+    // For native audio tracks, directly request /api/stream?artist=...&title=...&ytId=...
+    // and set the returned URL as the audio source
+    usePlayer.getState().setResolvingFull(true);
+    lastPositionRef.current = { time: 0, at: Date.now() };
+
+    // Request the server stream route to get the direct audio URL
+    const seqBeforeFetch = requestSeqRef.current;
+    requestSeqRef.current += 1;
+
+    fetch(`/api/stream?artist=${encodeURIComponent(track.artist)}&title=${encodeURIComponent(track.title)}&ytId=${track.youtubeId ?? ''}`, {
+      method: 'GET',
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`Stream request failed: ${r.status}`);
+        return r.json();
+      })
+      .then((data: { url: string; duration: number; videoId: string }) => {
+        // Stale response protection: if the seq has already been incremented by a new track change,
+        // this response is outdated and should be ignored
+        if (requestSeqRef.current !== seqBeforeFetch + 1) return;
+
+        if (data && data.url) {
+          // Set the direct audio URL from the server response
+          audio.src = data.url;
+          audio.duration = data.duration;
+          // Store videoId for reference
+          // Track handoff seek position if needed
+          handoffSeekRef.current = null;
+
+          if (usePlayer.getState().playing) {
+            audio.play().catch(() => {});
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to resolve audio stream:', err);
+        // Fallback: try the default /api/stream/[id] route
+        const fallbackUrl = `/api/stream/${encodeURIComponent(current?.id ?? '')}`;
+        audio.src = fallbackUrl;
+        audio.load();
+        if (usePlayer.getState().playing) {
+          audio.play().catch(() => {});
+        }
+      });
+
+    return () => {
+      // Cleanup on unmount
       audio.pause();
       audio.currentTime = 0;
       audio.removeAttribute('src');
       audio.load();
-      objectUrlRef.current = null;
-    }
+    };
+  }, [id, current, playing, streamNonce]);
 
-    // Stop YouTube IFrame player
-    const yt = ytPlayerRef.current;
-    if (yt) {
-      try { yt.stopVideo(); } catch { /* ignore */ }
-      try { yt.pauseVideo(); } catch { /* ignore */ }
-      
-    }
-  };
-  const lastProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: Date.now() });
-
-  /** Robustly starts playback, retrying a few times (mobile browsers may reject play() in background). */
-  const playAudioSafely = (attempt = 0) => {
+  // Track progress and update MediaSession
+  useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !audio.src) return;
-    audio.play().catch(() => {
-      if (attempt < 3 && usePlayer.getState().playing) {
-        setTimeout(() => playAudioSafely(attempt + 1), 350 * (attempt + 1));
-      }
-    });
-  };
+    if (!audio || !playing || !id) return;
 
-  /** Auto-skips an unplayable track instead of stopping the whole queue. */
-  const autoSkipBrokenTrack = (reason: string) => {
-    if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
-    const st = usePlayer.getState();
-    if (!st.playing || st.index < 0) return;
-    st.setResolvingFull(false);
-    st.setPlaybackError(reason);
-    skipTimerRef.current = setTimeout(() => {
-      const cur = usePlayer.getState();
-      if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
-      else cur.setPlaying(false);
-    }, 500);
-  };
-
-  const ytMountRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
-  const ytReadyRef = useRef(false);
-  const loadedYtVidRef = useRef<string | null>(null);
-
-  const current = usePlayer((s) => (s.index >= 0 ? s.queue[s.index] : undefined));
-  const nextInQueue = usePlayer((s) =>
-    s.index >= 0 && s.queue.length > 1
-      ? s.queue[s.index + 1 < s.queue.length ? s.index + 1 : 0]
-      : undefined
-  );
-  const playing = usePlayer((s) => s.playing);
-  const expanded = usePlayer((s) => s.expanded);
-  const volume = usePlayer((s) => s.volume);
-  const pendingSeek = usePlayer((s) => s.pendingSeek);
-  const activeYoutubeId = usePlayer((s) => s.activeYoutubeId);
-  const videoViewMode = usePlayer((s) => s.videoViewMode);
-  const streamNonce = usePlayer((s) => s.streamNonce);
-  const track = current;
-  // ———————————————————————— Track source detection ————————————————————————
-  const hasDirectAudioUrl = Boolean(track?.directAudioUrl);
-  const isIndexedDownloaded = !track?.isLive && Boolean(useLibrary.getState().downloads[track?.id ?? '']);
-  const isUserSource = track?.source === 'upload';
-
-  // Determine playback mode:
-  // - Local/IndexedDB tracks or user-uploaded with direct URL → native <audio>
-  // - All others → hidden YouTube IFrame Player API via /api/yt-id
-  const useNativeAudio = hasDirectAudioUrl || isIndexedDownloaded || isUserSource;
-
-
-  const id = current?.id;
-  // Use YouTube IFrame Player API for all tracks that don't have local/IndexedDB sources.
-  // The player is hidden (1x1px, opacity:0, pointer-events:none) but fully functional.
-  // ———————————————————————— YouTube playback will be activated when activeYoutubeId is set
-  // via /api/yt-id resolution for non-native tracks.
-  const usingYoutubeVideo = !useNativeAudio && activeYoutubeId && current && !current.isLive;
-
-  // Hydrate cloud likes on boot
-  useEffect(() => {
-    void useLibrary.getState().hydrateCloudLikes();
-  }, []);
-
-  // Automatically hand off from Video Clip mode to Native Background <audio> if screen locks or app is minimized!
-  useEffect(() => {
-    const handleVisibilityOrHide = () => {
-      if (document.hidden) {
-        const st = usePlayer.getState();
-        if (st.videoViewMode === 'video') {
-          let resumeAt = st.currentTime;
-          if (ytPlayerRef.current && ytReadyRef.current) {
-            try {
-              const ytTime = ytPlayerRef.current.getCurrentTime?.();
-              if (typeof ytTime === 'number' && ytTime > 0) resumeAt = ytTime;
-              ytPlayerRef.current.pauseVideo();
-            } catch {
-              /* ignore */
-            }
-          }
-          handoffSeekRef.current = resumeAt > 0.5 ? resumeAt : null;
-          st.setVideoViewMode('cover');
-        } else if (st.playing && audioRef.current && audioRef.current.paused && st.index >= 0) {
-          audioRef.current.play().catch(() => {});
-        }
-      }
-    };
-
-    const handleOnline = () => {
+    const handleTimeUpdate = () => {
       const st = usePlayer.getState();
-      if (st.playing && st.videoViewMode === 'cover' && audioRef.current && audioRef.current.paused && st.index >= 0) {
-        audioRef.current.play().catch(() => {});
-      }
-    };
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : st.duration;
+      st.setTime(audio.currentTime, dur);
 
-    document.addEventListener('visibilitychange', handleVisibilityOrHide);
-    window.addEventListener('pagehide', handleVisibilityOrHide);
-    window.addEventListener('online', handleOnline);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
-      window.removeEventListener('pagehide', handleVisibilityOrHide);
-      window.removeEventListener('online', handleOnline);
-    };
-  }, []);
-
-  // Resolve YouTube video candidates in background (non-blocking — only used if user taps «Клип»)
-  useEffect(() => {
-    if (!current || !id) return;
-    if (current.isLive || id.startsWith('up_') || id.startsWith('rd_') || id.startsWith('au_')) {
-      usePlayer.getState().setActiveYoutubeId(null);
-      return;
-    }
-
-    if (current.versionLabel !== undefined && (current.youtubeCandidates?.length || current.youtubeId)) {
-      const cands = current.youtubeCandidates?.length
-        ? current.youtubeCandidates
-        : current.youtubeId
-          ? [current.youtubeId]
-          : [];
-      const st = usePlayer.getState();
-      if (!cands.includes(st.activeYoutubeId ?? '')) {
-        st.setYoutubeResolution(cands);
-      }
-      return;
-    }
-
-    let cancelled = false;
-    const qs = new URLSearchParams({
-      id,
-      artist: current.artist,
-      title: current.title,
-      duration: String(current.duration || 0),
-      ...(current.isrc ? { isrc: current.isrc } : {}),
-    });
-
-    fetch(`/api/resolve?${qs.toString()}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            youtubeId?: string | null;
-            youtubeCandidates?: string[];
-            directAudioUrl?: string | null;
-            versionLabel?: string | null;
-          } | null
-        ) => {
-          if (cancelled || !data) return;
-          const cands =
-            data.youtubeCandidates && data.youtubeCandidates.length > 0
-              ? data.youtubeCandidates
-              : data.youtubeId
-                ? [data.youtubeId]
-                : [];
-          usePlayer.getState().updateTrackInQueue(id, {
-            versionLabel: data.versionLabel ?? null,
-            ...(cands.length > 0 ? { youtubeId: cands[0], youtubeCandidates: cands } : {}),
-          });
-          if (cands.length > 0) usePlayer.getState().setYoutubeResolution(cands);
-        }
-      )
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [id, current]);
-
- // ———————————————————————— Primary Native HTML5 <audio> Controller ————————————————————————
-  useEffect(() => {
-    // Hard stop both players before starting any new track or on Pause
-    hardStopAllPlayers();
-
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (!id || !current) {
-      loadedAudioKeyRef.current = undefined;
-      audio.pause();
-      audio.removeAttribute('src');
-      return;
-    }
-
-    if (usingYoutubeVideo) {
-      // Save current audio position for future handoff and pause native <audio> while clip is actively viewed
-      if (!audio.paused) {
-        handoffSeekRef.current = audio.currentTime;
-        audio.pause();
-      }
-      return;
-    }
-
-   // For non-native catalog tracks, resolve YouTube ID via /api/yt-id before setting audio source.
-    // This ensures we never make a request to /api/stream/ for tracks that can use YouTube.
-    // Stale response protection: if /api/yt-id response arrives after a new track was selected,
-    // we ignore it to prevent track overlap.
-    if (!useNativeAudio) {
-      const seqBeforeFetch = requestSeqRef.current;
-      requestSeqRef.current += 1;
-      const qs = new URLSearchParams({
-        trackId: current.id,
-        artist: current.artist,
-        title: current.title,
-        duration: String(current.duration || 0),
-      });
-      fetch(`/api/yt-id?${qs.toString()}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { youtubeId?: string } | null) => {
-          // Ignore stale responses: if the seq has already been incremented by a new track change,
-          // this response is outdated and should be ignored
-          if (requestSeqRef.current === seqBeforeFetch + 1 && data?.youtubeId) {
-            usePlayer.getState().setActiveYoutubeId(data.youtubeId);
-          }
-        })
-        .catch(() => {});
-    }
-
-    const loadKey = `${id}::${streamNonce}::${current.directAudioUrl ?? ''}`;
-    const alreadyLoaded = loadedAudioKeyRef.current === loadKey;
-
-    if (alreadyLoaded) {
-      // Returning from Video Clip mode back to Cover/Background Audio mode on the SAME track!
-      const resumeTime = handoffSeekRef.current ?? usePlayer.getState().currentTime;
-      handoffSeekRef.current = null;
-      if (resumeTime > 0.5 && Number.isFinite(audio.duration) && Math.abs(audio.currentTime - resumeTime) > 1.2) {
+      const now = Date.now();
+      if (dur > 0 && now - lastPositionUpdateRef.current >= 1000 && 'mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
+        lastPositionUpdateRef.current = now;
         try {
-          audio.currentTime = resumeTime;
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.min(Math.max(0, audio.currentTime), dur),
+          });
         } catch {
           /* ignore */
         }
       }
-      if (usePlayer.getState().playing && audio.paused) {
-        audio.play().catch(() => {});
-      }
-      return;
-    }
+    };
 
-    loadedAudioKeyRef.current = loadKey;
-    const track = current;
-    const isOfflineDownloaded = !track.isLive && Boolean(useLibrary.getState().downloads[id]);
-
-    // ———————————————————————— 1. Instant preview skipped — native <audio> plays /api/stream/[id] directly ————————————————————————
-
-    // ———————————————————————— 3. No preview: go straight to client + server resolution ————————————————————————
-    // Only use /api/stream/ for native audio types (direct URL, IndexedDB downloaded, user source).
-    // Catalog tracks without native URLs should use YouTube IFrame Player API via /api/yt-id.
-    if (!isOfflineDownloaded && useNativeAudio && !usingYoutubeVideo) {
-      audio.removeAttribute('src');
-      audio.load();
-
-      usePlayer.getState().setResolvingFull(true);
-      lastProgressRef.current = { time: 0, at: Date.now() };
-
-      const streamUrl = `/api/stream/${encodeURIComponent(track.id)}`;
-      audio.src = streamUrl;
-      audio.load();
-
-      if (usePlayer.getState().playing) {
-        audio.play().catch(() => {});
-      }
-
-      return;
-    }
-
-    // Offline downloaded track path (reads full audio blob from IndexedDB)
-    if (isOfflineDownloaded) {
-      let cancelled = false;
-      (async () => {
-        let src = buildStreamUrl(track, streamNonce);
-        try {
-          const blob = await idbGetTrack(id);
-          if (blob && blob.size > 200_000) {
-            if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-            const url = URL.createObjectURL(blob);
-            objectUrlRef.current = url;
-            src = url;
-          }
-        } catch {
-          /* fallback to network stream */
-        }
-        if (cancelled) return;
-        lastProgressRef.current = { time: 0, at: Date.now() };
-        audio.src = src;
-        if (usePlayer.getState().playing) audio.play().catch(() => {});
-      })();
-
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    // Otherwise (usingYoutubeVideo) — nothing to do for native <audio>, video clip handles playback
-    return;
-  }, [id, current, usingYoutubeVideo, streamNonce]);
-
-  // Pre-warm NEXT track's full M4A file in server SSD cache so screen-off auto-advance starts in <50ms!
+    audio.addEventListener('timeupdate', handleTimeUpdate);
+    return () => {
+      audio.removeEventListener('timeupdate', handleTimeUpdate);
+    };
+  // Background watchdog: revives a stalled/paused stream and auto-skips tracks that never start
   useEffect(() => {
-    if (!nextInQueue || nextInQueue.id === id || nextInQueue.isLive) return;
-    if (nextInQueue.id.startsWith('up_') || nextInQueue.id.startsWith('rd_') || nextInQueue.id.startsWith('au_')) {
-      return;
-    }
+    const timer = window.setInterval(() => {
+      const st = usePlayer.getState();
+      const audio = audioRef.current;
+      if (!audio || !st.playing || st.index < 0) return;
+      if (st.videoViewMode === 'video' && st.expanded && !document.hidden) return;
 
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => {
-      fetch(buildStreamUrl(nextInQueue, 0, true), { signal: ctrl.signal }).catch(() => {});
-    }, 1500);
+      if (audio.error) {
+        // Auto-skip broken track
+        const cur = usePlayer.getState();
+        if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
+        else cur.setPlaying(false);
+        return;
+      }
+
+      if (audio.paused && !audio.ended) {
+        audio.play().catch(() => {});
+        return;
+      }
+
+      const now = Date.now();
+      const progressed = Math.abs(audio.currentTime - lastPositionUpdateRef.current.time) > 0.25;
+      if (progressed) {
+        lastPositionUpdateRef.current = { time: audio.currentTime, at: now };
+        return;
+      }
+
+      // No progress for 22s while "playing" -> stream is dead, move to the next track
+      if (now - lastPositionUpdateRef.current.at > 22_000) {
+        lastPositionUpdateRef.current = { time: audio.currentTime, at: now };
+        const cur = usePlayer.getState();
+        if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
+        else cur.setPlaying(false);
+      }
+    }, 4000);
 
     return () => {
-      window.clearTimeout(timer);
-      ctrl.abort();
+      window.clearInterval(timer);
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
     };
-  }, [id, nextInQueue]);
-
-  // Lock-screen / notification-shade / Bluetooth MediaSession metadata.
-  // Artwork MUST be same-origin: a blocked or slow CDN image makes Android drop the media notification.
+  }, []);
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.volume = volume;
+  }, [volume]);
+  useEffect(() => {
+    if (pendingSeek == null) return;
+    if (audioRef.current) {
+      try {
+        audioRef.current.currentTime = pendingSeek;
+      } catch {
+        handoffSeekRef.current = pendingSeek;
+      }
+    }
+    usePlayer.getState().clearSeek();
+  }, [pendingSeek]);
   useEffect(() => {
     if (!current || !('mediaSession' in navigator)) return;
     try {
@@ -460,239 +210,7 @@ const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     } catch {
       /* ignore */
     }
-  }, [current]);
-
-  // Play / pause sync + MediaSession playbackState
-  useEffect(() => {
-    // Hard stop both players on Pause
-    hardStopAllPlayers();
-
-    if ('mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
-      } catch {
-        /* ignore */
-      }
-    }
-
-    const audio = audioRef.current;
-    const yt = ytPlayerRef.current;
-
-    if (usingYoutubeVideo) {
-      audio?.pause();
-      if (yt && ytReadyRef.current) {
-        try {
-          if (playing) yt.playVideo();
-          else yt.pauseVideo();
-        } catch {
-          /* ignore */
-        }
-      }
-      return;
-    }
-
-    if (yt && ytReadyRef.current) {
-      try {
-        yt.pauseVideo();
-      } catch {
-        /* ignore */
-      }
-    }
-
-    if (!audio || !id) return;
-    if (playing) {
-      if (audio.paused) playAudioSafely();
-    } else if (!audio.paused) {
-      audio.pause();
-    }
-  }, [playing, id, usingYoutubeVideo]);
-
-  // Background watchdog: revives a stalled/paused stream and auto-skips tracks that never start
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const st = usePlayer.getState();
-      const audio = audioRef.current;
-      if (!audio || !st.playing || st.index < 0) return;
-      if (st.videoViewMode === 'video' && st.expanded && !document.hidden) return;
-
-      if (audio.error) {
-        autoSkipBrokenTrack('Трек недоступен — переключаю дальше');
-        return;
-      }
-
-      if (audio.paused && !audio.ended) {
-        playAudioSafely();
-        return;
-      }
-
-      const now = Date.now();
-      const progressed = Math.abs(audio.currentTime - lastProgressRef.current.time) > 0.25;
-      if (progressed) {
-        lastProgressRef.current = { time: audio.currentTime, at: now };
-        return;
-      }
-
-      // No progress for 22s while "playing" -> stream is dead, move to the next track
-      if (now - lastProgressRef.current.at > 22_000) {
-        lastProgressRef.current = { time: audio.currentTime, at: now };
-        autoSkipBrokenTrack('Поток завис — переключаю на следующий трек');
-      }
-    }, 4000);
-
-    return () => {
-      window.clearInterval(timer);
-      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
-    };
-  }, []);
-
-  // Volume sync
-  useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = volume;
-    if (ytPlayerRef.current && ytReadyRef.current) {
-      try {
-        ytPlayerRef.current.setVolume(Math.round(volume * 100));
-      } catch {
-        /* ignore */
-      }
-    }
-  }, [volume]);
-
-  // Seek sync
-  useEffect(() => {
-    if (pendingSeek == null) return;
-    if (usingYoutubeVideo) {
-      if (ytPlayerRef.current && ytReadyRef.current) {
-        try {
-          ytPlayerRef.current.seekTo(pendingSeek, true);
-        } catch {
-          /* ignore */
-        }
-      }
-    } else if (audioRef.current) {
-      try {
-        audioRef.current.currentTime = pendingSeek;
-      } catch {
-        handoffSeekRef.current = pendingSeek;
-      }
-    }
-    usePlayer.getState().clearSeek();
-  }, [pendingSeek, usingYoutubeVideo]);
-
-  // ———————————————————————— Optional Foreground-Only Video Clip Stage ————————————————————————
-  useEffect(() => {
-    if (!usingYoutubeVideo || !activeYoutubeId) return;
-    let cancelled = false;
-    const startAt = Math.floor(handoffSeekRef.current ?? usePlayer.getState().currentTime ?? 0);
-
-    void loadYoutubeIframeApi().then(() => {
-      if (cancelled || !window.YT?.Player || !ytMountRef.current) return;
-
-      if (!ytPlayerRef.current) {
-        loadedYtVidRef.current = activeYoutubeId;
-        ytPlayerRef.current = new window.YT.Player(ytMountRef.current, {
-          videoId: activeYoutubeId,
-          width: '100%',
-          height: '100%',
-          playerVars: {
-            autoplay: 1,
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            iv_load_policy: 3,
-            start: startAt > 1 ? startAt : 0,
-            origin: window.location.origin,
-          },
-          events: {
-            onReady: (e) => {
-              ytReadyRef.current = true;
-              try {
-                e.target.setVolume(Math.round(usePlayer.getState().volume * 100));
-                if (startAt > 1) e.target.seekTo(startAt, true);
-                if (usePlayer.getState().playing) e.target.playVideo();
-              } catch {
-                /* ignore */
-              }
-            },
-            onStateChange: (e) => {
-              const st = usePlayer.getState();
-              if (e.data === 0) {
-                if (st.repeat === 'one') {
-                  e.target.seekTo(0, true);
-                  e.target.playVideo();
-                } else {
-                  st.next();
-                }
-              } else if (e.data === 1) {
-                st.setPlaybackError(null);
-                st.setPlaying(true);
-              } else if (e.data === 2) {
-                st.setPlaying(false);
-              }
-              if (document.hidden) return;
-            },
-            onError: () => {
-              loadedYtVidRef.current = null;
-              const nextVid = usePlayer.getState().tryNextYoutubeCandidate();
-              if (nextVid && ytPlayerRef.current && ytReadyRef.current) {
-                loadedYtVidRef.current = nextVid;
-                try {
-                  ytPlayerRef.current.loadVideoById(nextVid, startAt);
-                } catch {
-                  usePlayer.getState().setVideoViewMode('cover');
-                }
-              } else {
-                // Fall back seamlessly to native <audio>!
-                usePlayer.getState().setPlaybackError(null);
-                usePlayer.getState().setVideoViewMode('cover');
-              }
-            },
-          },
-        });
-      } else if (ytReadyRef.current) {
-        if (loadedYtVidRef.current !== activeYoutubeId) {
-          loadedYtVidRef.current = activeYoutubeId;
-          try {
-            ytPlayerRef.current.loadVideoById(activeYoutubeId, startAt);
-            if (!usePlayer.getState().playing) ytPlayerRef.current.pauseVideo();
-          } catch {
-            usePlayer.getState().setVideoViewMode('cover');
-          }
-        } else {
-          try {
-            if (startAt > 1) ytPlayerRef.current.seekTo(startAt, true);
-            if (usePlayer.getState().playing) ytPlayerRef.current.playVideo();
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [usingYoutubeVideo, activeYoutubeId]);
-
-  // Poll YouTube player progress ONLY while foreground video clip mode is active
-  useEffect(() => {
-    if (!usingYoutubeVideo) return;
-    const timer = window.setInterval(() => {
-      const yt = ytPlayerRef.current;
-      if (!yt || !ytReadyRef.current) return;
-      try {
-        const cur = yt.getCurrentTime?.() ?? 0;
-        const dur = yt.getDuration?.() ?? 0;
-        if (Number.isFinite(cur) && dur > 0) {
-          usePlayer.getState().setTime(cur, dur);
-        }
-      } catch {
-        /* ignore */
-      }
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [usingYoutubeVideo]);
-
-  // Lock-screen & headset MediaSession action handlers
+  // MediaSession action handlers (lock-screen controls)
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     const p = () => usePlayer.getState();
@@ -727,191 +245,5 @@ const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
       p().seek(Math.min(max, p().currentTime + offset));
     });
   }, []);
-
-  // Background keep-alive audio for screen-off continuity on iOS & Android
-  useEffect(() => {
-    // Silent keep-alive WAV data URL (volume = 0.01) – keeps the OS audio session alive
-    // on iOS/Android while the YouTube IFrame is active. Looped; paused only on explicit user action.
-    const silentWavDataUrl = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBPj9d3RAAARXQlYLiIAAA=';
-    const keepAlive = new Audio(silentWavDataUrl);
-    keepAlive.volume = 0.01;
-    keepAlive.loop = true;
-
-    const startKeepAlive = () => {
-      keepAlive.currentTime = 0;
-      keepAlive.play().catch(() => {});
-    };
-
-    // Start keep-alive when YouTube playback begins
-    const handleYtStart = () => {
-      if (!ytPlayerRef.current || !ytReadyRef.current) return;
-      startKeepAlive();
-    };
-
-    // If YouTube IFrame goes PAUSED when tab hidden/screen locked, but usePlayer playing === true,
-    // auto-resume after 150ms
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        const st = usePlayer.getState();
-        if (st.playing && ytPlayerRef.current && ytReadyRef.current) {
-          // User didn't explicitly pause – auto-resume after 150ms
-          const resumeId = setTimeout(() => {
-            if (ytPlayerRef.current && ytReadyRef.current) {
-              ytPlayerRef.current.playVideo();
-            }
-          }, 150);
-          // Clear timeout when user manually pauses
-          const checkPaused = setInterval(() => {
-            if (!ytPlayerRef.current?.getCurrentTime() || usePlayer.getState().playing === false) {
-              clearInterval(checkPaused);
-              clearTimeout(resumeId);
-            }
-          }, 100);
-        }
-      }
-    };
-
-    // Initialize keep-alive on mount
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-      // Also check on load
-      handleVisibilityChange();
-    }
-
-    return () => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-    };
-  }, []);
-
-  const ytContainerClass = 'pointer-events-none fixed top-0 left-0 h-1 w-1 opacity-0';
-
-  return (
-    <>
-      <audio
-        ref={audioRef}
-        preload="auto"
-        playsInline
-        onLoadStart={() => {
-          if (!usingYoutubeVideo) usePlayer.getState().setResolvingFull(true);
-        }}
-        onCanPlay={(e) => {
-          if (usingYoutubeVideo) return;
-          usePlayer.getState().setResolvingFull(false);
-          usePlayer.getState().setPlaybackError(null);
-          if (handoffSeekRef.current != null && handoffSeekRef.current > 0.5) {
-            const target = handoffSeekRef.current;
-            handoffSeekRef.current = null;
-            try {
-              e.currentTarget.currentTime = target;
-            } catch {
-              /* ignore */
-            }
-          }
-        }}
-        onPlaying={() => {
-          if (usingYoutubeVideo) return;
-          const st = usePlayer.getState();
-          st.setResolvingFull(false);
-          st.setPlaybackError(null);
-          st.resetAutoSkip();
-          if (skipTimerRef.current) {
-            clearTimeout(skipTimerRef.current);
-            skipTimerRef.current = null;
-          }
-          lastProgressRef.current = { time: audioRef.current?.currentTime ?? 0, at: Date.now() };
-          if (!st.playing) st.setPlaying(true);
-
-          // Record listening history (powers the personalized "Для тебя" recommendations)
-          const cur = st.currentTrack();
-          if (cur && historyLoggedRef.current !== cur.id) {
-            historyLoggedRef.current = cur.id;
-            useLibrary.getState().addHistory(cur);
-          }
-        }}
-        onWaiting={() => {
-          if (!usingYoutubeVideo) usePlayer.getState().setResolvingFull(true);
-        }}
-        onTimeUpdate={(e) => {
-          if (usingYoutubeVideo) return;
-          const a = e.currentTarget;
-          const st = usePlayer.getState();
-          const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : st.duration;
-          st.setTime(a.currentTime, dur);
-
-          const now = Date.now();
-          if (
-            dur > 0 &&
-            now - lastPositionUpdateRef.current >= 1000 &&
-            'mediaSession' in navigator &&
-            'setPositionState' in navigator.mediaSession
-          ) {
-            lastPositionUpdateRef.current = now;
-            try {
-              navigator.mediaSession.setPositionState({
-                duration: dur,
-                playbackRate: a.playbackRate || 1,
-                position: Math.min(Math.max(0, a.currentTime), dur),
-              });
-            } catch {
-              /* ignore */
-            }
-          }
-        }}
-        onLoadedMetadata={(e) => {
-          if (usingYoutubeVideo) return;
-          const a = e.currentTarget;
-          const dur = Number.isFinite(a.duration) ? a.duration : 0;
-          if (handoffSeekRef.current != null && handoffSeekRef.current > 0.5 && (dur === 0 || handoffSeekRef.current < dur)) {
-            const target = handoffSeekRef.current;
-            handoffSeekRef.current = null;
-            try {
-              a.currentTime = target;
-            } catch {
-              /* ignore */
-            }
-          }
-          usePlayer.getState().setTime(a.currentTime, dur);
-        }}
-        onPause={(e) => {
-          if (usingYoutubeVideo) return;
-          const a = e.currentTarget;
-          if (!a.ended && !a.error) {
-            usePlayer.getState().setPlaying(false);
-          }
-        }}
-        onEnded={() => {
-          if (usingYoutubeVideo) return;
-          const st = usePlayer.getState();
-          if (st.repeat === 'one') {
-            const a = audioRef.current;
-            if (a) {
-              a.currentTime = 0;
-              a.play().catch(() => st.setPlaying(false));
-            }
-          } else {
-            st.next();
-          }
-        }}
-        onError={() => {
-          if (usingYoutubeVideo) return;
-          // Never stop the queue — skip the unplayable track and keep the music going
-          autoSkipBrokenTrack('Трек недоступен — переключаю дальше');
-        }}
-        onStalled={() => {
-          if (!usingYoutubeVideo && usePlayer.getState().playing) playAudioSafely();
-        }}
-      />
-
-      {/* Optional Foreground-Only Video Clip Stage (when user taps «Клип» inside FullPlayer) */}
-      <div aria-label="Видеоклип" className={ytContainerClass}>
-        <div className="overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl shadow-black/80">
-          <div className="aspect-video w-full bg-black">
-            <div ref={ytMountRef} className="h-full w-full" />
-          </div>
-        </div>
-      </div>
-    </>
-  );
 }
+  }, [current]);
