@@ -6,15 +6,19 @@ const PIPED_INSTANCES = [
   'https://adminforge.de',
   'https://private.coffee',
   'https://leptons.xyz',
+  'https://garudalinux.org',
+  'https://projectsegfau.lt',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://nadeko.net',
   'https://fdn.fr',
   'https://artemislena.eu',
+  'https://nerdvpn.de',
+  'https://datura.network',
 ];
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500) {
+async function fetchWithTimeout(url: string, timeoutMs = 5000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -30,68 +34,64 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500) {
   }
 }
 
-async function getStreamFromPiped(videoId: string): Promise<{ url: string; duration: number } | null> {
-  for (const base of PIPED_INSTANCES) {
-    try {
-      const res = await fetchWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`);
-      if (!res.ok) continue;
-      const data = await res.json();
-      const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> = data.audioStreams ?? [];
-      const sorted = streams
-        .filter((s) => s.url && (s.mimeType?.includes('audio/mp4') || s.mimeType?.includes('audio/webm')))
-        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-      if (sorted[0]?.url) {
-        return { url: sorted[0].url, duration: Number(data.duration) || 0 };
-      }
-    } catch {
-      continue;
-    }
-  }
-  return null;
+async function queryPipedInstance(base: string, videoId: string): Promise<{ url: string; duration: number }> {
+  const res = await fetchWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`);
+  if (!res.ok) throw new Error('Bad status');
+  const data = await res.json();
+  const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> = data.audioStreams ?? [];
+  const sorted = streams
+    .filter((s) => s.url && (s.mimeType?.includes('audio/mp4') || s.mimeType?.includes('audio/webm')))
+    .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+  const best = sorted[0];
+  if (!best?.url) throw new Error('No audio stream');
+  return { url: best.url, duration: Number(data.duration) || 0 };
 }
 
-async function getStreamFromInvidious(videoId: string): Promise<{ url: string; duration: number } | null> {
-  for (const base of INVIDIOUS_INSTANCES) {
-    try {
-      const res = await fetchWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`);
-      if (!res.ok) continue;
-      const data = await res.json();
-      const formats: Array<{ url?: string; type?: string; bitrate?: string }> = data.adaptiveFormats ?? [];
-      const sorted = formats
-        .filter((f) => f.url && f.type?.startsWith('audio/'))
-        .sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
-      if (sorted[0]?.url) {
-        return { url: sorted[0].url, duration: Number(data.lengthSeconds) || 0 };
-      }
-    } catch {
-      continue;
-    }
+async function queryInvidiousInstance(base: string, videoId: string): Promise<{ url: string; duration: number }> {
+  const res = await fetchWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`);
+  if (!res.ok) throw new Error('Bad status');
+  const data = await res.json();
+  const formats: Array<{ url?: string; type?: string; bitrate?: string }> = data.adaptiveFormats ?? [];
+  const sorted = formats
+    .filter((f) => f.url && f.type?.startsWith('audio/'))
+    .sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
+  const best = sorted[0];
+  if (!best?.url) throw new Error('No audio format');
+  return { url: best.url, duration: Number(data.lengthSeconds) || 0 };
+}
+
+async function getFastestStream(videoId: string): Promise<{ url: string; duration: number } | null> {
+  const tasks = [
+    ...PIPED_INSTANCES.map((base) => queryPipedInstance(base, videoId)),
+    ...INVIDIOUS_INSTANCES.map((base) => queryInvidiousInstance(base, videoId)),
+  ];
+  try {
+    return await Promise.any(tasks);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const artist = searchParams.get('artist') ?? '';
   const title = searchParams.get('title') ?? '';
-  const album = searchParams.get('album') ?? undefined;
-  const durationSec = Number(searchParams.get('duration') ?? 0) || undefined;
   let videoId = searchParams.get('ytId') || null;
 
-  const resolved = await resolveOfficialFullTrack({
-  trackId: `${artist}-${title}`,
-  artist,
-  title,
-  
-});
-videoId = resolved.youtubeId;
-  
+  if (!videoId && (artist || title)) {
+    const resolved = await resolveOfficialFullTrack({
+      trackId: `${artist}-${title}`,
+      artist,
+      title,
+    });
+    videoId = resolved.youtubeId;
+  }
 
   if (!videoId) {
     return NextResponse.json({ error: 'Track not found' }, { status: 404 });
   }
 
-  const stream = (await getStreamFromPiped(videoId)) ?? (await getStreamFromInvidious(videoId));
+  const stream = await getFastestStream(videoId);
   if (!stream?.url) {
     return NextResponse.json({ error: 'Audio stream unavailable', videoId }, { status: 502 });
   }
