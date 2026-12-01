@@ -60,7 +60,7 @@ function ensureYouTubeApi(): Promise<boolean> {
     };
     if (!document.querySelector('script[src*="iframe_api"]')) {
       const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.src = 'https://' + '://youtube.com' + '/iframe_api';
       tag.onerror = () => {
         clearTimeout(timeout);
         resolve(false);
@@ -81,6 +81,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const objectUrlRef = useRef<string | null>(null);
   const loadedTrackKeyRef = useRef<string | undefined>(undefined);
   const requestSeqRef = useRef<number>(0);
+  const candidateIdsRef = useRef<string[]>([]);
+  const candidateIdxRef = useRef<number>(0);
 
   const current = usePlayer((s) => (s.index >= 0 ? s.queue.at(s.index) : undefined));
   const playing = usePlayer((s) => s.playing);
@@ -160,6 +162,13 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           },
           onError: (e: { data?: number }) => {
             if (modeRef.current !== 'yt') return;
+            const nextIdx = candidateIdxRef.current + 1;
+            const nextId = candidateIdsRef.current.at(nextIdx);
+            if (nextId && ytPlayerRef.current && ytReadyRef.current) {
+              candidateIdxRef.current = nextIdx;
+              ytPlayerRef.current.loadVideoById(nextId);
+              return;
+            }
             const code = e?.data ?? 'err';
             usePlayer.getState().setPlaybackError('YouTube отклонил видео (код ' + code + ')');
             usePlayer.getState().setPlaying(false);
@@ -189,6 +198,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       return;
     }
     loadedTrackKeyRef.current = trackKey;
+    candidateIdsRef.current = [];
+    candidateIdxRef.current = 0;
 
     stopAllSources();
 
@@ -214,26 +225,35 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        let videoId = current.youtubeId || null;
-        if (!videoId) {
-          const params = new URLSearchParams({
-            trackId: current.id,
-            artist: current.artist ?? '',
-            title: current.title ?? '',
-          });
-          const res = await fetch('/api/yt-id?' + params.toString());
-          if (seq !== requestSeqRef.current) return;
-          const data = await res.json().catch(() => null);
-          if (seq !== requestSeqRef.current) return;
-          videoId = data?.youtubeId || null;
-        }
+        const params = new URLSearchParams({
+          trackId: current.id,
+          artist: current.artist ?? '',
+          title: current.title ?? '',
+        });
+        const res = await fetch('/api/yt-id?' + params.toString());
+        if (seq !== requestSeqRef.current) return;
+        const data = await res.json().catch(() => null);
+        if (seq !== requestSeqRef.current) return;
 
-        if (!videoId) {
+        const ids: string[] = Array.isArray(data?.videoIds) && data.videoIds.length > 0
+          ? data.videoIds
+          : data?.youtubeId
+          ? [data.youtubeId]
+          : current.youtubeId
+          ? [current.youtubeId]
+          : [];
+
+        const firstId = ids.at(0) || null;
+
+        if (!firstId) {
           usePlayer.getState().setResolvingFull(false);
           usePlayer.getState().setPlaybackError('Трек не найден');
           usePlayer.getState().setPlaying(false);
           return;
         }
+
+        candidateIdsRef.current = ids;
+        candidateIdxRef.current = 0;
 
         const ytLoaded = await ensureYouTubeApi();
         if (seq !== requestSeqRef.current) return;
@@ -254,9 +274,9 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           usePlayer.getState().resetAutoSkip();
           yt.setVolume(Math.round(usePlayer.getState().volume * 100));
           if (usePlayer.getState().playing) {
-            yt.loadVideoById(videoId);
+            yt.loadVideoById(firstId);
           } else {
-            yt.cueVideoById(videoId);
+            yt.cueVideoById(firstId);
           }
           return;
         }
@@ -302,35 +322,33 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     if (audioRef.current) {
       audioRef.current.volume = clamped;
     }
-    if (ytPlayerRef.current && ytReadyRef.current) {
-      try {
-        ytPlayerRef.current.setVolume(Math.round(clamped * 100));
-      } catch {
-        // ignore
-      }
-    }
-  }, [volume]);
-
-  useEffect(() => {
-    if (pendingSeek === null) return;
-    if (Number.isFinite(pendingSeek)) {
-      if (modeRef.current === 'audio' && audioRef.current) {
-        try {
-          audioRef.current.currentTime = pendingSeek;
-        } catch {
-          // ignore
-        }
-      } else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
-        try {
-          ytPlayerRef.current.seekTo(pendingSeek, true);
-        } catch {
-          // ignore
-        }
-      }
-    }
-    usePlayer.getState().clearSeek();
-  }, [pendingSeek]);
-
+if (ytPlayerRef.current && ytReadyRef.current) {
+try {
+ytPlayerRef.current.setVolume(Math.round(clamped * 100));
+} catch {
+// ignore
+}
+}
+}, [volume]);
+useEffect(() => {
+if (pendingSeek === null) return;
+if (Number.isFinite(pendingSeek)) {
+if (modeRef.current === 'audio' && audioRef.current) {
+try {
+audioRef.current.currentTime = pendingSeek;
+} catch {
+// ignore
+}
+} else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
+try {
+ytPlayerRef.current.seekTo(pendingSeek, true);
+} catch {
+// ignore
+}
+}
+}
+usePlayer.getState().clearSeek();
+}, [pendingSeek]);
 useEffect(() => {
 const timer = setInterval(() => {
 if (modeRef.current !== 'yt' || !ytPlayerRef.current || !ytReadyRef.current) return;
@@ -420,8 +438,8 @@ usePlayer.getState().playTrack(found);
 }, [initialTrackId]);
 return (
 <div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}>
-  <audio ref={audioRef} preload="auto" playsInline />
-  <div ref={ytContainerRef} />
+<audio ref={audioRef} preload="auto" playsInline />
+<div ref={ytContainerRef} />
 </div>
 );
 }
