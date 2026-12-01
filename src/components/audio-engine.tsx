@@ -17,7 +17,6 @@ declare global {
         opts: {
           height?: string | number;
           width?: string | number;
-          host?: string;
           videoId?: string;
           playerVars?: Record<string, string | number>;
           events?: {
@@ -52,7 +51,7 @@ function ensureYouTubeApi(): Promise<boolean> {
   if (ytApiPromise) return ytApiPromise;
 
   ytApiPromise = new Promise<boolean>((resolve) => {
-    const timeout = setTimeout(() => resolve(false), 5000);
+    const timeout = setTimeout(() => resolve(false), 6000);
     const prev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       clearTimeout(timeout);
@@ -119,14 +118,13 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   useEffect(() => {
     let cancelled = false;
 
-    (async () => {
+    const initPlayer = async () => {
       const ok = await ensureYouTubeApi();
       if (!ok || cancelled || !ytContainerRef.current || !window.YT?.Player) return;
 
       ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
         height: 1,
         width: 1,
-        
         playerVars: {
           autoplay: 0,
           controls: 0,
@@ -160,17 +158,17 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
               }
             }
           },
-                    onError: (e: { data?: number }) => {
+          onError: (e: { data?: number }) => {
             if (modeRef.current !== 'yt') return;
             const code = e?.data ?? 'err';
             usePlayer.getState().setPlaybackError('YouTube отклонил видео (код ' + code + ')');
             usePlayer.getState().setPlaying(false);
           },
-
-          },
         },
       });
-    })();
+    };
+
+    initPlayer();
 
     return () => {
       cancelled = true;
@@ -194,12 +192,11 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
 
     stopAllSources();
 
-    (async () => {
+    const loadTrack = async () => {
       try {
         usePlayer.getState().setResolvingFull(true);
         usePlayer.getState().setPlaybackError(null);
 
-        // 1) Проверяем скачанный офлайн-трек в IndexedDB
         const saved = await idbGetTrack(current.id).catch(() => null);
         if (seq !== requestSeqRef.current) return;
 
@@ -217,7 +214,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        // 2) Получаем точный youtubeId с нашего сервера
         let videoId = current.youtubeId || null;
         if (!videoId) {
           const params = new URLSearchParams({
@@ -239,7 +235,6 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        // 3) Пробуем запустить через youtube-nocookie.com IFrame
         const ytLoaded = await ensureYouTubeApi();
         if (seq !== requestSeqRef.current) return;
 
@@ -266,26 +261,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        // 4) Фолбэк: если провайдер режет даже youtube-nocookie.com, берём прямой поток через сервер Vercel
-        const streamRes = await fetch('/api/stream?ytId=' + encodeURIComponent(videoId));
-        if (seq !== requestSeqRef.current) return;
-        const streamData = await streamRes.json().catch(() => null);
-        if (seq !== requestSeqRef.current) return;
-
         usePlayer.getState().setResolvingFull(false);
-
-        if (streamData?.url && audioRef.current) {
-          modeRef.current = 'audio';
-          audioRef.current.src = '/api/ss-download?url=' + encodeURIComponent(streamData.url);
-          audioRef.current.load();
-          usePlayer.getState().resetAutoSkip();
-          if (usePlayer.getState().playing) {
-            await audioRef.current.play().catch(() => {});
-          }
-          return;
-        }
-
-        usePlayer.getState().setPlaybackError('Провайдер блокирует YouTube — включите VPN');
+        usePlayer.getState().setPlaybackError('Не удалось загрузить плеер YouTube');
         usePlayer.getState().setPlaying(false);
       } catch {
         if (seq === requestSeqRef.current) {
@@ -294,7 +271,9 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           usePlayer.getState().setPlaying(false);
         }
       }
-    })();
+    };
+
+    loadTrack();
   }, [current, streamNonce]);
 
   useEffect(() => {
@@ -316,39 +295,42 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         // ignore
       }
     }
-}, [playing, current]);
-useEffect(() => {
-const clamped = Math.max(0, Math.min(1, volume));
-if (audioRef.current) {
-audioRef.current.volume = clamped;
-}
-if (ytPlayerRef.current && ytReadyRef.current) {
-try {
-ytPlayerRef.current.setVolume(Math.round(clamped * 100));
-} catch {
-// ignore
-}
-}
-}, [volume]);
-useEffect(() => {
-if (pendingSeek === null) return;
-if (Number.isFinite(pendingSeek)) {
-if (modeRef.current === 'audio' && audioRef.current) {
-try {
-audioRef.current.currentTime = pendingSeek;
-} catch {
-// ignore
-}
-} else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
-try {
-ytPlayerRef.current.seekTo(pendingSeek, true);
-} catch {
-// ignore
-}
-}
-}
-usePlayer.getState().clearSeek();
-}, [pendingSeek]);
+  }, [playing, current]);
+
+  useEffect(() => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    if (audioRef.current) {
+      audioRef.current.volume = clamped;
+    }
+    if (ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(Math.round(clamped * 100));
+      } catch {
+        // ignore
+      }
+    }
+  }, [volume]);
+
+  useEffect(() => {
+    if (pendingSeek === null) return;
+    if (Number.isFinite(pendingSeek)) {
+      if (modeRef.current === 'audio' && audioRef.current) {
+        try {
+          audioRef.current.currentTime = pendingSeek;
+        } catch {
+          // ignore
+        }
+      } else if (modeRef.current === 'yt' && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          ytPlayerRef.current.seekTo(pendingSeek, true);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    usePlayer.getState().clearSeek();
+  }, [pendingSeek]);
+
 useEffect(() => {
 const timer = setInterval(() => {
 if (modeRef.current !== 'yt' || !ytPlayerRef.current || !ytReadyRef.current) return;
@@ -438,8 +420,8 @@ usePlayer.getState().playTrack(found);
 }, [initialTrackId]);
 return (
 <div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}>
-<audio ref={audioRef} preload="auto" playsInline />
-<div ref={ytContainerRef} />
+  <audio ref={audioRef} preload="auto" playsIline />
+  <div ref={ytContainerref} />
 </div>
 );
 }
