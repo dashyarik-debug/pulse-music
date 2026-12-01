@@ -60,7 +60,7 @@ function ensureYouTubeApi(): Promise<boolean> {
     };
     if (!document.querySelector('script[src*="iframe_api"]')) {
       const tag = document.createElement('script');
-      tag.src = 'https://youtube.com';
+      tag.src = 'https://www.youtube.com/iframe_api';
       tag.onerror = () => {
         clearTimeout(timeout);
         resolve(false);
