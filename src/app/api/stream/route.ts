@@ -1,77 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Innertube, UniversalCache } from 'youtubei.js';
 
-const COBALT_INSTANCES = [
-  'https://' + 'api.cobalt.tools',
-  'https://' + 'cobalt-api.kwiatekmiki.com',
-  'https://' + 'cobalt.canine.tools',
-  'https://' + 'co.wuk.sh',
-];
+let ytInstance: Innertube | null = null;
 
-  const INVIDIOUS_INSTANCES = [
-  'https://' + 'inv.nadeko.net',
-  'https://' + 'invidious.nerdvpn.de',
-  'https://' + 'iv.datura.network',
-  'https://' + 'invidious.fdn.fr',
-];
-async function resolveViaCobalt(videoId: string): Promise<string | null> {
-  
-const ytUrl = 'https://' + 'www.youtube.com' + '/watch?v=' + encodeURIComponent(videoId);
-  for (const base of COBALT_INSTANCES) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 5000);
-      const res = await fetch(base + '/', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'PulseMusic/1.0',
-        },
-        body: JSON.stringify({
-          url: ytUrl,
-          downloadMode: 'audio',
-          audioFormat: 'mp3',
-          audioBitrate: '128',
-        }),
-        signal: ctrl.signal,
-        cache: 'no-store',
-      });
-      clearTimeout(t);
-      if (!res.ok) continue;
-      const data = await res.json();
-      if (typeof data?.url === 'string' && data.url.startsWith('http')) {
-        return data.url;
-      }
-    } catch {
-      continue;
-    }
+async function getInnertube(): Promise<Innertube> {
+  if (!ytInstance) {
+    ytInstance = await Innertube.create({
+      cache: new UniversalCache(false),
+      generate_session_locally: true,
+    });
   }
-  return null;
+  return ytInstance;
 }
 
-async function resolveViaInvidious(videoId: string): Promise<string | null> {
-  for (const base of INVIDIOUS_INSTANCES) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4500);
-      const res = await fetch(base + '/api/v1/videos/' + encodeURIComponent(videoId), {
-        signal: ctrl.signal,
-        cache: 'no-store',
-      });
-      clearTimeout(t);
-      if (!res.ok) continue;
-      const data = await res.json();
-      const formats: Array<{ url?: string; type?: string; bitrate?: string | number }> =
-        data?.adaptiveFormats ?? [];
-      const audioOnly = formats
-        .filter((f) => f.url && (f.type?.includes('audio/mp4') || f.type?.includes('audio/webm')))
-        .sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
-      const best = audioOnly.at(0);
-      if (best?.url) return best.url;
-    } catch {
-      continue;
-    }
+async function resolveAudioDirect(videoId: string): Promise<string | null> {
+  try {
+    const yt = await getInnertube();
+    const info = await yt.getBasicInfo(videoId, 'IOS');
+    const format = info.chooseFormat({ type: 'audio', quality: 'best' });
+    if (format?.url) return format.url;
+  } catch {
+    // fallback to Android client
   }
+
+  try {
+    const yt = await getInnertube();
+    const info = await yt.getBasicInfo(videoId, 'ANDROID');
+    const format = info.chooseFormat({ type: 'audio', quality: 'best' });
+    if (format?.url) return format.url;
+  } catch {
+    // ignore
+  }
+
   return null;
 }
 
@@ -97,7 +57,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ url: null, error: 'missing_yt_id' }, { status: 400 });
   }
 
-  const streamUrl = (await resolveViaCobalt(videoId)) ?? (await resolveViaInvidious(videoId));
+  const streamUrl = await resolveAudioDirect(videoId);
 
   if (!streamUrl) {
     return NextResponse.json({ url: null, error: 'stream_not_resolved' }, { status: 502 });
