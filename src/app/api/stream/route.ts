@@ -16,7 +16,7 @@ async function getInnertube(): Promise<Innertube> {
 async function resolveAudioDirect(videoId: string): Promise<string | null> {
   try {
     const yt = await getInnertube();
-    const info = await yt.getBasicInfo(videoId, 'IOS');
+    const info = await yt.getBasicInfo(videoId, { client: 'IOS' });
     const format = info.chooseFormat({ type: 'audio', quality: 'best' });
     if (format?.url) return format.url;
   } catch {
@@ -25,7 +25,7 @@ async function resolveAudioDirect(videoId: string): Promise<string | null> {
 
   try {
     const yt = await getInnertube();
-    const info = await yt.getBasicInfo(videoId, 'ANDROID');
+    const info = await yt.getBasicInfo(videoId, { client: 'ANDROID' });
     const format = info.chooseFormat({ type: 'audio', quality: 'best' });
     if (format?.url) return format.url;
   } catch {
