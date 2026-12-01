@@ -421,7 +421,7 @@ usePlayer.getState().playTrack(found);
 return (
 <div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}>
   <audio ref={audioRef} preload="auto" playsInline />
-  <div ref={ytContainerref} />
+  <div ref={ytContainerRef} />
 </div>
 );
 }
