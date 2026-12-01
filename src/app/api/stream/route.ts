@@ -1,104 +1,107 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveOfficialFullTrack } from '@/lib/catalog';
 
-const PIPED_INSTANCES = [
-  'https://kavin.rocks',
-  'https://adminforge.de',
-  'https://private.coffee',
-  'https://leptons.xyz',
-  'https://garudalinux.org',
-  'https://projectsegfau.lt',
+const COBALT_INSTANCES = [
+  'https://' + 'api.cobalt.tools',
+  'https://' + 'cobalt-api.kwiatekmiki.com,
+  'https://' + 'cobalt.canine.tools',
+  'https://' + 'co.wuk.sh',
 ];
 
-const INVIDIOUS_INSTANCES = [
-  'https://nadeko.net',
-  'https://fdn.fr',
-  'https://artemislena.eu',
-  'https://nerdvpn.de',
-  'https://datura.network',
+  const INVIDIOUS_INSTANCES = [
+  'https://' + 'inv.nadeko.net',
+  'https://' + 'invidious.nerdvpn.de',
+  'https://' + 'iv.datura.network',
+  'https://' + 'invidious.fdn.fr',
 ];
-
-async function fetchWithTimeout(url: string, timeoutMs = 5000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      },
-      cache: 'no-store',
-    });
-  } finally {
-    clearTimeout(timer);
+async function resolveViaCobalt(videoId: string): Promise<string | null> {
+  
+const ytUrl = 'https://' + 'www.youtube.com' + '/watch?v=' + encodeURIComponent(videoId);
+  for (const base of COBALT_INSTANCES) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      const res = await fetch(base + '/', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'PulseMusic/1.0',
+        },
+        body: JSON.stringify({
+          url: ytUrl,
+          downloadMode: 'audio',
+          audioFormat: 'mp3',
+          audioBitrate: '128',
+        }),
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      clearTimeout(t);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (typeof data?.url === 'string' && data.url.startsWith('http')) {
+        return data.url;
+      }
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
-async function queryPipedInstance(base: string, videoId: string): Promise<{ url: string; duration: number }> {
-  const res = await fetchWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`);
-  if (!res.ok) throw new Error('Bad status');
-  const data = await res.json();
-  const streams: Array<{ url?: string; mimeType?: string; bitrate?: number }> = data.audioStreams ?? [];
-  const sorted = streams
-    .filter((s) => s.url && (s.mimeType?.includes('audio/mp4') || s.mimeType?.includes('audio/webm')))
-    .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-  const best = sorted[0];
-  if (!best?.url) throw new Error('No audio stream');
-  return { url: best.url, duration: Number(data.duration) || 0 };
-}
-
-async function queryInvidiousInstance(base: string, videoId: string): Promise<{ url: string; duration: number }> {
-  const res = await fetchWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`);
-  if (!res.ok) throw new Error('Bad status');
-  const data = await res.json();
-  const formats: Array<{ url?: string; type?: string; bitrate?: string }> = data.adaptiveFormats ?? [];
-  const sorted = formats
-    .filter((f) => f.url && f.type?.startsWith('audio/'))
-    .sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
-  const best = sorted[0];
-  if (!best?.url) throw new Error('No audio format');
-  return { url: best.url, duration: Number(data.lengthSeconds) || 0 };
-}
-
-async function getFastestStream(videoId: string): Promise<{ url: string; duration: number } | null> {
-  const tasks = [
-    ...PIPED_INSTANCES.map((base) => queryPipedInstance(base, videoId)),
-    ...INVIDIOUS_INSTANCES.map((base) => queryInvidiousInstance(base, videoId)),
-  ];
-  try {
-    return await Promise.any(tasks);
-  } catch {
-    return null;
+async function resolveViaInvidious(videoId: string): Promise<string | null> {
+  for (const base of INVIDIOUS_INSTANCES) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
+      const res = await fetch(base + '/api/v1/videos/' + encodeURIComponent(videoId), {
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      clearTimeout(t);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const formats: Array<{ url?: string; type?: string; bitrate?: string | number }> =
+        data?.adaptiveFormats ?? [];
+      const audioOnly = formats
+        .filter((f) => f.url && (f.type?.includes('audio/mp4') || f.type?.includes('audio/webm')))
+        .sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
+      const best = audioOnly.at(0);
+      if (best?.url) return best.url;
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const artist = searchParams.get('artist') ?? '';
-  const title = searchParams.get('title') ?? '';
-  let videoId = searchParams.get('ytId') || null;
+  const ytId = (searchParams.get('ytId') || '').trim();
+  const artist = (searchParams.get('artist') || '').trim();
+  const title = (searchParams.get('title') || '').trim();
+
+  let videoId = ytId;
 
   if (!videoId && (artist || title)) {
-    const resolved = await resolveOfficialFullTrack({
-      trackId: `${artist}-${title}`,
-      artist,
-      title,
-    });
-    videoId = resolved.youtubeId;
+    const origin = new URL(req.url).origin;
+    const ytRes = await fetch(
+      origin + '/api/yt-id?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title),
+      { cache: 'no-store' }
+    ).catch(() => null);
+    const ytData = ytRes ? await ytRes.json().catch(() => null) : null;
+    videoId = ytData?.youtubeId || '';
   }
 
   if (!videoId) {
-    return NextResponse.json({ error: 'Track not found' }, { status: 404 });
+    return NextResponse.json({ url: null, error: 'missing_yt_id' }, { status: 400 });
   }
 
-  const stream = await getFastestStream(videoId);
-  if (!stream?.url) {
-    return NextResponse.json({ error: 'Audio stream unavailable', videoId }, { status: 502 });
+  const streamUrl = (await resolveViaCobalt(videoId)) ?? (await resolveViaInvidious(videoId));
+
+  if (!streamUrl) {
+    return NextResponse.json({ url: null, error: 'stream_not_resolved' }, { status: 502 });
   }
 
-  return NextResponse.json({
-    url: stream.url,
-    duration: stream.duration,
-    videoId,
-  });
+  return NextResponse.json({ url: streamUrl, youtubeId: videoId });
 }
