@@ -61,7 +61,7 @@ function ensureYouTubeApi(): Promise<boolean> {
     };
     if (!document.querySelector('script[src*="iframe_api"]')) {
       const tag = document.createElement('script');
-      tag.src = 'https://youtube-nocookie.com';
+      tag.src = 'https://youtube.com';
       tag.onerror = () => {
         clearTimeout(timeout);
         resolve(false);
@@ -126,7 +126,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
         height: 1,
         width: 1,
-        host: 'https://youtube-nocookie.com',
+        
         playerVars: {
           autoplay: 0,
           controls: 0,
@@ -160,10 +160,13 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
               }
             }
           },
-          onError: () => {
+                    onError: (e: { data?: number }) => {
             if (modeRef.current !== 'yt') return;
-            usePlayer.getState().setPlaybackError('Ошибка YouTube, попробуйте включить VPN-туннель');
+            const code = e?.data ?? 'err';
+            usePlayer.getState().setPlaybackError('YouTube отклонил видео (код ' + code + ')');
             usePlayer.getState().setPlaying(false);
+          },
+
           },
         },
       });
