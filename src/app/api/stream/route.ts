@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const COBALT_INSTANCES = [
   'https://' + 'api.cobalt.tools',
-  'https://' + 'cobalt-api.kwiatekmiki.com,
+  'https://' + 'cobalt-api.kwiatekmiki.com',
   'https://' + 'cobalt.canine.tools',
   'https://' + 'co.wuk.sh',
 ];
