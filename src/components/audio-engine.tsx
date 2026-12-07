@@ -325,7 +325,7 @@ const wqs = new URLSearchParams({ warm: '1' });
 if (nextTrack.artist) wqs.set('artist', nextTrack.artist);
 if (nextTrack.title) wqs.set('title', nextTrack.title);
 if (nextTrack.duration) wqs.set('duration', String(nextTrack.duration));
-fetch(/api/stream/${encodeURIComponent(nextTrack.id)}?${wqs.toString()}).catch(() => {});
+fetch(`/api/stream/${encodeURIComponent(nextTrack.id)}?${wqs.toString()}`).catch(() => {});
 }
 }
 const now = Date.now();
@@ -464,9 +464,16 @@ else st.setPlaying(false);
 }
 }, 4000);
 return () => window.clearInterval(timer);
-}, []);
-return (
-<>
-</>
-);
+  }, []);
+
+  return (
+    <>
+      <audio ref={audioRef} preload="auto" playsInline className="hidden" />
+      <div
+        ref={ytContainerRef}
+        className="pointer-events-none fixed -left-[9999px] -top-[9999px] h-px w-px opacity-0"
+        aria-hidden="true"
+      />
+    </>
+  );
 }
