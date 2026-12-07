@@ -622,7 +622,9 @@ async function fetchSoundCloudFullM4a(params: {
   if (!clientId) return null;
 
   const { artist, title, duration = 0 } = params;
-  const wantedTitle = cleanMatchText(title);
+  // Strip "(Remastered)", "(feat. ...)", "[Explicit]" from catalog title before matching words
+  const baseTitle = title.replace(/\s*[\(\[][^)\]]*[\)\]]/g, '').trim() || title;
+  const wantedTitle = cleanMatchText(baseTitle);
   const wantedArtist = cleanMatchText(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
   const titleWords = wantedTitle.split(' ').filter((w) => w.length > 1);
   const altBad = new RegExp(
@@ -638,12 +640,12 @@ async function fetchSoundCloudFullM4a(params: {
   const reqWantsAlt = altBad.test(`${artist} ${title}`);
 
   try {
-    const queries = Array.from(new Set([`"${artist}" "${title}"`, `${artist} - ${title}`, `${artist} ${title}`]));
-    const scEndpoint = ['https:/', 'https://soundcloud.com', 'search', 'tracks'].join('/');
+    const queries = Array.from(new Set([`${artist} - ${baseTitle}`, `${artist} ${baseTitle}`, `"${artist}" "${baseTitle}"`]));
+    const scHost = 'api-v2' + '.soundcloud.com';
     const responses = await Promise.allSettled(
       queries.map(async (q) => {
         const qs = new URLSearchParams({ q, client_id: clientId, limit: '50' });
-        const r = await fetch(`${scEndpoint}?${qs.toString()}`, {
+        const r = await fetch(`https://${scHost}/search/tracks?${qs.toString()}`, {
           headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         });
@@ -659,9 +661,9 @@ async function fetchSoundCloudFullM4a(params: {
       for (const item of r.value) {
         const durS = Math.round((item.duration ?? 0) / 1000);
         const fullDurS = Math.round((item.full_duration ?? 0) / 1000);
-        if (durS < 55 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
-        // Strict ±5s duration check against catalog studio duration
-        if (duration > 45 && Math.abs(durS - duration) > 5) continue;
+        if (durS < 50 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
+        // Allow ±10s difference for album silence / mastering variations
+        if (duration > 45 && Math.abs(durS - duration) > 10) continue;
 
         const uTitle = item.title ?? '';
         const uArtist = item.user?.username ?? '';
@@ -679,8 +681,8 @@ async function fetchSoundCloudFullM4a(params: {
           if (!inUploader && !inTitle && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official')) {
             continue;
           }
-          // Fan re-uploads must match studio duration within ±3s
-          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 3) {
+          // Fan re-uploads must match studio duration within ±7s
+          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 7) {
             continue;
           }
         }
@@ -688,7 +690,7 @@ async function fetchSoundCloudFullM4a(params: {
         const titleNorm = cleanMatchText(uTitle);
         const hayNorm = cleanMatchText(hayRaw);
         const matchedWords = titleWords.filter((w) => titleNorm.includes(w)).length;
-        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.8);
+        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.7);
         if (matchedWords < required) continue;
 
         let score = matchedWords * 30;
@@ -696,9 +698,9 @@ async function fetchSoundCloudFullM4a(params: {
         if (titleNorm.includes(wantedTitle)) score += 45;
         if (duration > 45) {
           const diff = Math.abs(durS - duration);
-          if (diff <= 2) score += 70;
-          else if (diff <= 4) score += 40;
-          else score -= diff * 5;
+          if (diff <= 3) score += 70;
+          else if (diff <= 6) score += 40;
+          else score -= diff * 3;
         }
         score += Math.min(Math.log10((item.playback_count ?? 0) + 1) * 4, 24);
 
@@ -708,7 +710,7 @@ async function fetchSoundCloudFullM4a(params: {
       }
     }
 
-    const ranked = Array.from(candidates.values()).sort((a, b) => b.score - a.score).slice(0, 10);
+    const ranked = Array.from(candidates.values()).sort((a, b) => b.score - a.score).slice(0, 12);
     for (const { item } of ranked) {
       const audio = await downloadSoundCloudItem(item, clientId);
       if (audio) return audio;
