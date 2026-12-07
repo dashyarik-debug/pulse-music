@@ -1,81 +1,133 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { db } from '@/db';
+import { trackResolutions } from '@/db/schema';
+import { resolveOfficialFullTrack } from '@/lib/catalog';
+import { extractYoutubeId } from '@/lib/ss-youtube';
 
-const BAD_WORDS = ['unplugged', 'acoustic', 'live', 'cover', 'karaoke', 'remix', 'instrumental', 'slowed', 'reverb'];
-
-function scoreVideo(title: string, wantedTitle: string): number {
-  const lower = title.toLowerCase();
-  const wantedLower = wantedTitle.toLowerCase();
-  let score = 0;
-
-  if (lower.includes('official audio') || lower.includes('topic')) score += 30;
-  if (lower.includes('official video') || lower.includes('lyrics')) score += 15;
-
-  for (const word of BAD_WORDS) {
-    if (lower.includes(word) && !wantedLower.includes(word)) {
-      score -= 50;
-    }
-  }
-  return score;
-}
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const artist = (searchParams.get('artist') || '').trim();
-  const title = (searchParams.get('title') || '').trim();
+  const sp = req.nextUrl.searchParams;
+  const trackId = (sp.get('trackId') ?? '').trim();
+  const artist = (sp.get('artist') ?? '').trim();
+  const title = (sp.get('title') ?? '').trim();
+  const duration = Math.max(0, Math.round(Number(sp.get('duration')) || 0));
 
-  if (!artist && !title) {
-    return NextResponse.json({ youtubeId: null, videoIds: [], source: 'missing_params' });
+  if (!trackId || !title) {
+    return NextResponse.json(
+      { youtubeId: null, source: 'missing_params' },
+      { status: 400 }
+    );
   }
-
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ youtubeId: null, videoIds: [], source: 'no_api_key' });
-  }
-
-  const base = ['https:', '', '://googleapis.com', 'youtube', 'v3', 'search'].join('/');
-  const apiUrl = new URL(base);
-  apiUrl.searchParams.set('part', 'snippet');
-  apiUrl.searchParams.set('type', 'video');
-  apiUrl.searchParams.set('videoEmbeddable', 'true');
-  apiUrl.searchParams.set('maxResults', '8');
-  apiUrl.searchParams.set('q', artist + ' ' + title + ' official audio');
-  apiUrl.searchParams.set('key', apiKey);
 
   try {
-    const res = await fetch(apiUrl.toString(), { cache: 'no-store' });
-    const data = await res.json();
+    // Use YouTube Data API v3 for reliable search
+    const apiKey = process.env.YOUTUBE_API_KEY;
+    let result;
 
-    if (!res.ok) {
-      const msg = data?.error?.message || 'http_' + res.status;
-      return NextResponse.json({ youtubeId: null, videoIds: [], source: msg });
+    if (apiKey) {
+      // Query YouTube Data API v3
+      const searchUrl = 'https://www.googleapis.com/youtube/v3/search';
+      const searchParams = new URLSearchParams({
+        q: `${artist} - ${title} official audio`,
+        maxResults: '10',
+        videoCategoryId: '10',
+        key: apiKey,
+        part: 'snippet,id',
+      });
+
+      const searchRes = await fetch(`${searchUrl}?${searchParams}`);
+      if (!searchRes.ok) {
+        console.error('YouTube API error:', searchRes.status);
+        // Fall back to internal resolution
+        result = await resolveOfficialFullTrack({ trackId, artist, title, duration });
+      } else {
+        const searchData = await searchRes.json();
+        const videos = searchData.items?.filter(
+          (item: any) => item.id.kind === 'youtube#video'
+        ) || [];
+
+        // Rank results with bonuses and penalties
+        let bestVideo: { id: string; title: string; channel: string } | null = null;
+        let bestScore = -Infinity;
+
+        for (const video of videos) {
+          const videoId = video.id.videoId;
+          const videoTitle = video.snippet.title;
+          const channelTitle = video.snippet.channelTitle;
+
+          let score = 0;
+
+          // Bonus for - Topic suffix
+          if (channelTitle.endsWith('- Topic')) score += 10;
+
+          // Bonus for 'official audio' in title
+          const lowerTitle = videoTitle.toLowerCase();
+          if (lowerTitle.includes('official audio')) score += 15;
+          if (lowerTitle.includes('official video')) score += 8;
+
+          // Hard penalty for unwanted content
+          const lowerTitleOrChannel = (videoTitle + ' ' + channelTitle).toLowerCase();
+          const penalties = ['unplugged', 'acoustic', 'live', 'cover', 'remix', 'slowed'];
+          for (const penalty of penalties) {
+            if (lowerTitleOrChannel.includes(penalty)) score -= 90;
+          }
+
+          // Also check title parts
+          const titleParts = videoTitle.split(/\s+/);
+          if (titleParts.some((p: string) => penalties.includes(p.toLowerCase()))) {
+            score -= 90;
+          }
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestVideo = { id: videoId, title: videoTitle, channel: channelTitle };
+          }
+        }
+
+        if (bestVideo) {
+          result = {
+            youtubeId: bestVideo.id,
+            videoIds: videos.map((v: any) => v.id.videoId),
+            directAudioUrl: null,
+            source: 'youtube_v3_studio',
+          };
+        } else {
+          // Fall back to internal resolution
+          result = await resolveOfficialFullTrack({ trackId, artist, title, duration });
+        }
+      }
+    } else {
+      // No API key, use internal resolution
+      result = await resolveOfficialFullTrack({ trackId, artist, title, duration });
     }
 
-    const items: Array<{ id?: { videoId?: string }; snippet?: { title?: string } }> = Array.isArray(data.items)
-      ? data.items
-      : [];
-
-    const ranked = items
-      .filter((it) => it.id?.videoId)
-      .map((it) => ({
-        id: it.id!.videoId!,
-        score: scoreVideo(it.snippet?.title || '', title),
-      }))
-      .sort((a, b) => b.score - a.score);
-
-    const videoIds = ranked.map((r) => r.id);
-    const bestId = videoIds.at(0) || null;
-
-    return NextResponse.json({
-      youtubeId: bestId,
-      videoIds,
-      directAudioUrl: null,
-      source: bestId ? 'youtube_v3_ranked' : 'empty_items',
+    // Save/update the resolution in the database for future cache hits
+    await db.insert(trackResolutions).values({
+      trackId,
+      youtubeId: result.youtubeId,
+      youtubeCandidates: result.videoIds,
+      directAudioUrl: result.directAudioUrl,
+      source: result.source,
+      versionLabel: result.versionLabel,
+    }).onConflictDoUpdate({
+      target: trackResolutions.trackId,
+      set: {
+        youtubeId: result.youtubeId,
+        youtubeCandidates: result.youtubeCandidates,
+        directAudioUrl: result.directAudioUrl,
+        source: result.source,
+        versionLabel: result.versionLabel,
+        updatedAt: new Date(),
+      },
     });
-  } catch (e) {
-    return NextResponse.json({
-      youtubeId: null,
-      videoIds: [],
-      source: e instanceof Error ? e.message : 'fetch_error',
-    });
+
+    return NextResponse.json({ youtubeId: result.youtubeId, videoIds: result.videoIds, directAudioUrl: result.directAudioUrl, source: result.source });
+  } catch (err) {
+    console.error('yt-id resolver error:', err);
+    return NextResponse.json(
+      { youtubeId: null, source: 'error' },
+      { status: 500 }
+    );
   }
 }
