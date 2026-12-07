@@ -225,7 +225,9 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   useEffect(() => {
     if (!track || !('mediaSession' in navigator)) return;
 
-    const artworkUrl = track.cover ? tunnelImageUrl(track.cover) : undefined;
+   const rawCover = (track as any).cover || (track as any).artwork || (track as any).thumbnail;
+const artworkUrl = rawCover ? tunnelImageUrl(rawCover) : undefined;
+
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title || 'Unknown Track',
       artist: track.artist || 'Unknown Artist',
