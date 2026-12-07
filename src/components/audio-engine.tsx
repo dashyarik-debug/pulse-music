@@ -59,6 +59,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     let cancelled = false;
 
     const startAudio = async () => {
+          
       try {
         // 1. Check offline track in IndexedDB first
         const offlineBlob = await idbGetTrack(activeTrackId).catch(() => null);
@@ -75,13 +76,47 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           return;
         }
 
-        // 2. Request full-length studio stream from server API
-        const params = new URLSearchParams();
-       
-        if (track?.artist) params.set('artist', track.artist);
-        if (track?.title) params.set('title', track.title);
+        // 2. Resolve studio version via /api/yt-id first
+        const ytParams = new URLSearchParams({
+          trackId: activeTrackId,
+          title: track?.title || '',
+        });
+        if (track?.artist) ytParams.set('artist', track.artist);
+        if (track?.duration) ytParams.set('duration', String(track.duration));
 
-        const res = await fetch(`/api/stream?${params.toString()}`);
+        let resolvedYtId = '';
+        try {
+          const ytRes = await fetch(`/api/yt-id?${ytParams.toString()}`);
+          if (ytRes.ok) {
+            const ytData = (await ytRes.json()) as {
+              youtubeId?: string | null;
+              directAudioUrl?: string | null;
+            };
+            if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
+
+            if (ytData.directAudioUrl) {
+              audio.src = ytData.directAudioUrl;
+              audio.load();
+              if (usePlayer.getState().playing) {
+                await audio.play().catch(() => {});
+              }
+              return;
+            }
+            if (ytData.youtubeId) {
+              resolvedYtId = ytData.youtubeId;
+            }
+          }
+        } catch {
+          // Fall back to /api/stream search if /api/yt-id fails
+        }
+
+        // 3. Request full-length audio stream from /api/stream
+        const streamParams = new URLSearchParams();
+        if (resolvedYtId) streamParams.set('ytId', resolvedYtId);
+        if (track?.artist) streamParams.set('artist', track.artist);
+        if (track?.title) streamParams.set('title', track.title);
+
+        const res = await fetch(`/api/stream?${streamParams.toString()}`);
         if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
         if (!res.ok) throw new Error(`Stream request failed: ${res.status}`);
 
@@ -97,7 +132,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         } else {
           throw new Error('No stream URL returned');
         }
-      } catch (err) {
+            } catch (err) {
         if (cancelled) return;
         console.error('Failed to resolve audio stream:', err);
         const cur = usePlayer.getState();
@@ -109,13 +144,14 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       }
     };
 
+
     startAudio();
 
     return () => {
       cancelled = true;
       audio.pause();
     };
-  }, [activeTrackId, track?.artist, track?.title, streamNonce]);
+  }, [activeTrackId, track?.artist, track?.title, track?.duration, streamNonce]);
 
   // ———————————————————————— 2. Play / Pause Sync ————————————————————————
   useEffect(() => {
