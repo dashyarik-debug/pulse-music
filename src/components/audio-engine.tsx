@@ -1,153 +1,192 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useLibrary, usePlayer } from '@/store/app';
+import { usePlayer } from '@/store/app';
 import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
-import type { Track } from '@/lib/types';
 
 type AudioEngineProps = {
   /** Track ID to start playing */
   initialTrackId?: string;
 };
 
-/** Uninterruptible Background & Screen-Off Native Audio Engine:
- * - 100% of tracks play natively through HTML5 <audio> (/api/stream/[id] standard M4A / MP3 / Live Radio / Offline Blob)
- * - Continues playing when minimizing/exiting the app or locking/turning off the phone screen on Android & iPhone
- * - Synchronous track transitions + server-side next-track pre-warming keep OS background audio sessions alive across the entire queue
- */
-export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
-  const loadedAudioKeyRef = useRef<string | undefined>(undefined);
-  const handoffSeekRef = useRef<number | null>(null);
-  const lastPositionUpdateRef = useRef<number>(0);
-  const historyLoggedRef = useRef<string | null>(null);
-  const requestSeqRef = useRef(0);
-  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
 /**
  * Uninterruptible Background & Screen-Off Native Audio Engine:
- * - 100% of tracks play natively through HTML5 <audio> (/api/stream/[id] standard M4A / MP3 / Live Radio / Offline Blob)
+ * - Plays tracks natively through HTML5 <audio> (/api/stream)
  * - Continues playing when minimizing/exiting the app or locking/turning off the phone screen on Android & iPhone
- * - Synchronous track transitions + server-side next-track pre-warming keep OS background audio sessions alive across the entire queue
+ * - Syncs with OS lock-screen controls via MediaSession API
  */
 export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-  const loadedAudioKeyRef = useRef<string | undefined>(undefined);
   const handoffSeekRef = useRef<number | null>(null);
   const lastPositionUpdateRef = useRef<number>(0);
-  const historyLoggedRef = useRef<string | null>(null);
+  const stallCheckRef = useRef<{ time: number; at: number }>({ time: 0, at: Date.now() });
   const requestSeqRef = useRef(0);
-  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // ———————————————————————— Primary Native HTML5 <audio> Controller ————————————————————————
+  // Pull current playback state from Zustand store
+  const queue = usePlayer((s) => s.queue);
+  const index = usePlayer((s) => s.index);
+  const playing = usePlayer((s) => s.playing);
+  const volume = usePlayer((s) => s.volume);
+  const pendingSeek = usePlayer((s) => s.pendingSeek);
+  const streamNonce = usePlayer((s) => s.streamNonce);
+
+  const track = index >= 0 && index < queue.length ? queue[index] : undefined;
+  const activeTrackId = track?.id ?? initialTrackId;
+
+  // ———————————————————————— 1. Primary Native HTML5 <audio> Loader ————————————————————————
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
-    // Hard stop before starting any new track or on Pause
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+
     audio.pause();
     audio.currentTime = 0;
     audio.removeAttribute('src');
     audio.load();
-    objectUrlRef.current = null;
-    loadedAudioKeyRef.current = undefined;
     handoffSeekRef.current = null;
+    stallCheckRef.current = { time: 0, at: Date.now() };
 
-    if (!initialTrackId) {
-      audio.pause();
-      return;
-    }
+    if (!activeTrackId) return;
 
-    // Check offline track in IndexedDB first, then try native audio for background/screen-off
-    let initialized = false;
-
-    // Try IndexedDB offline track first
-    idbGetTrack(initialTrackId).catch(() => {
-      /* offline track not found, continue to native audio */
-    });
-
-    // Request the server stream route to get the direct audio URL
     const seqBeforeFetch = requestSeqRef.current;
     requestSeqRef.current += 1;
+    let cancelled = false;
 
-    fetch(`/api/stream?artist=${encodeURIComponent(track?.artist ?? '')}&title=${encodeURIComponent(track?.title ?? '')}&duration=${track?.duration ?? ''}`, {
-      method: 'GET',
-    })
-      .then((r) => {
-        if (!r.ok) throw new Error(`Stream request failed: ${r.status}`);
-        return r.json();
-      })
-      .then((data: { url: string; duration: number; videoIds?: string }) => {
-        if (requestSeqRef.current !== seqBeforeFetch + 1) return;
+    const startAudio = async () => {
+      try {
+        // 1. Check offline track in IndexedDB first
+        const offlineBlob = await idbGetTrack(activeTrackId).catch(() => null);
+        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
 
-        if (data && data.url) {
-          // Set the direct audio URL from the server response
-          audio.src = data.url;
-          audio.duration = data.duration;
-          handoffSeekRef.current = null;
-
+        if (offlineBlob instanceof Blob) {
+          const url = URL.createObjectURL(offlineBlob);
+          objectUrlRef.current = url;
+          audio.src = url;
+          audio.load();
           if (usePlayer.getState().playing) {
-            const playPromise = audio.play();
-            if (playPromise?.then) {
-              playPromise.catch(() => {
-                if (!initialized) {
-                  initialized = true;
-                  loadYouTubeFallback();
-                }
-              });
-            }
+            await audio.play().catch(() => {});
           }
+          return;
+        }
 
-          // Store videoIds for YouTube fallback if needed
-          if (data.videoIds && Array.isArray(data.videoIds)) {
-            ytVideoIdsRef.current = data.videoIds;
-            ytCurrentIndexRef.current = 0;
+        // 2. Request full-length studio stream from server API
+        const params = new URLSearchParams();
+        if (track?.ytId) params.set('ytId', track.ytId);
+        if (track?.artist) params.set('artist', track.artist);
+        if (track?.title) params.set('title', track.title);
+
+        const res = await fetch(`/api/stream?${params.toString()}`);
+        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
+        if (!res.ok) throw new Error(`Stream request failed: ${res.status}`);
+
+        const data = (await res.json()) as { url?: string; duration?: number };
+        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
+
+        if (data?.url) {
+          audio.src = data.url;
+          audio.load();
+          if (usePlayer.getState().playing) {
+            await audio.play().catch(() => {});
           }
+        } else {
+          throw new Error('No stream URL returned');
         }
-      })
-      .catch((err) => {
+      } catch (err) {
+        if (cancelled) return;
         console.error('Failed to resolve audio stream:', err);
-        // Fallback: try the default /api/stream/[id] route
-        const fallbackUrl = `/api/stream/${encodeURIComponent(initialTrackId ?? '')}`;
-        audio.src = fallbackUrl;
-        audio.load();
-        if (usePlayer.getState().playing) {
-          const playPromise = audio.play();
-          if (playPromise?.then) {
-            playPromise.catch(() => {
-              if (!initialized) {
-                initialized = true;
-                loadYouTubeFallback();
-              }
-            });
-          }
+        const cur = usePlayer.getState();
+        if (cur.queue.length > 1) {
+          cur.next({ auto: true, failed: true });
+        } else {
+          cur.setPlaying(false);
         }
-      });
+      }
+    };
+
+    startAudio();
 
     return () => {
-      // Cleanup on unmount
+      cancelled = true;
       audio.pause();
-      audio.currentTime = 0;
-      audio.removeAttribute('src');
-      audio.load();
     };
-  }, [initialTrackId, track?.artist, track?.title, track?.duration, playing, streamNonce]);
+  }, [activeTrackId, track?.ytId, track?.artist, track?.title, streamNonce]);
 
-  // Track progress and update MediaSession
+  // ———————————————————————— 2. Play / Pause Sync ————————————————————————
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !playing || !initialTrackId) return;
+    if (!audio || !activeTrackId) return;
+
+    if (playing) {
+      if (audio.src && audio.paused) {
+        audio.play().catch(() => {});
+      }
+    } else if (!audio.paused) {
+      audio.pause();
+    }
+  }, [playing, activeTrackId]);
+
+  // ———————————————————————— 3. Volume & Seek Sync ————————————————————————
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = Math.min(1, Math.max(0, volume));
+    }
+  }, [volume]);
+
+  useEffect(() => {
+    if (pendingSeek == null) return;
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(pendingSeek)) {
+      try {
+        audio.currentTime = pendingSeek;
+      } catch {
+        handoffSeekRef.current = pendingSeek;
+      }
+    }
+    if (typeof usePlayer.getState().clearPendingSeek === 'function') {
+      usePlayer.getState().clearPendingSeek();
+    }
+  }, [pendingSeek]);
+
+  // ———————————————————————— 4. Progress, Track End & MediaSession (iOS/Android Lock Screen) ————————————————————————
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const handleLoadedMetadata = () => {
+      if (handoffSeekRef.current != null) {
+        try {
+          audio.currentTime = handoffSeekRef.current;
+        } catch {
+          /* ignore */
+        }
+        handoffSeekRef.current = null;
+      }
+    };
 
     const handleTimeUpdate = () => {
       const st = usePlayer.getState();
-      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : st.duration;
-      st.setTime(audio.currentTime, dur);
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : track?.duration || st.duration || 0;
+
+      if (typeof st.setTime === 'function') {
+        st.setTime(audio.currentTime, dur);
+      }
 
       const now = Date.now();
-      if (dur > 0 && now - lastPositionUpdateRef.current >= 1000 && 'mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
+      if (
+        dur > 0 &&
+        now - lastPositionUpdateRef.current >= 1000 &&
+        'mediaSession' in navigator &&
+        'setPositionState' in navigator.mediaSession
+      ) {
         lastPositionUpdateRef.current = now;
         try {
           navigator.mediaSession.setPositionState({
@@ -161,131 +200,98 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       }
     };
 
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    return () => {
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
+    const handleEnded = () => {
+      const st = usePlayer.getState();
+      if (st.repeat === 'one') {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+      } else {
+        st.next({ auto: true });
+      }
     };
-  // Background watchdog: revives a stalled/paused stream and auto-skips tracks that never start
+
+    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('ended', handleEnded);
+
+    return () => {
+      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('ended', handleEnded);
+    };
+  }, [track?.duration]);
+
+  // ———————————————————————— 5. OS Lock Screen Metadata & Hardware Controls ————————————————————————
+  useEffect(() => {
+    if (!track || !('mediaSession' in navigator)) return;
+
+    const artworkUrl = track.cover ? tunnelImageUrl(track.cover) : undefined;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title || 'Unknown Track',
+      artist: track.artist || 'Unknown Artist',
+      album: track.album || 'Pulse Music',
+      artwork: artworkUrl ? [{ src: artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+    });
+
+    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
+      ['play', () => usePlayer.getState().setPlaying(true)],
+      ['pause', () => usePlayer.getState().setPlaying(false)],
+      ['previoustrack', () => usePlayer.getState().prev()],
+      ['nexttrack', () => usePlayer.getState().next()],
+      [
+        'seekto',
+        (details) => {
+          if (details.seekTime != null && audioRef.current) {
+            audioRef.current.currentTime = details.seekTime;
+          }
+        },
+      ],
+    ];
+
+    for (const [action, handler] of handlers) {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        /* ignore unsupported actions */
+      }
+    }
+  }, [track]);
+
+  // ———————————————————————— 6. Background Watchdog (auto-skip stalled streams) ————————————————————————
   useEffect(() => {
     const timer = window.setInterval(() => {
       const st = usePlayer.getState();
       const audio = audioRef.current;
       if (!audio || !st.playing || st.index < 0) return;
-      if (st.videoViewMode === 'video' && st.expanded && !document.hidden) return;
 
       if (audio.error) {
-        // Auto-skip broken track
-        const cur = usePlayer.getState();
-        if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
-        else cur.setPlaying(false);
+        if (st.queue.length > 1) st.next({ auto: true, failed: true });
+        else st.setPlaying(false);
         return;
       }
 
-      if (audio.paused && !audio.ended) {
+      if (audio.paused && !audio.ended && audio.src) {
         audio.play().catch(() => {});
         return;
       }
 
       const now = Date.now();
-      const progressed = Math.abs(audio.currentTime - lastPositionUpdateRef.current.time) > 0.25;
+      const progressed = Math.abs(audio.currentTime - stallCheckRef.current.time) > 0.25;
       if (progressed) {
-        lastPositionUpdateRef.current = { time: audio.currentTime, at: now };
+        stallCheckRef.current = { time: audio.currentTime, at: now };
         return;
       }
 
-      // No progress for 22s while "playing" -> stream is dead, move to the next track
-      if (now - lastPositionUpdateRef.current.at > 22_000) {
-        lastPositionUpdateRef.current = { time: audio.currentTime, at: now };
-        const cur = usePlayer.getState();
-        if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
-        else cur.setPlaying(false);
+      if (now - stallCheckRef.current.at > 22_000) {
+        stallCheckRef.current = { time: audio.currentTime, at: now };
+        if (st.queue.length > 1) st.next({ auto: true, failed: true });
+        else st.setPlaying(false);
       }
     }, 4000);
 
-    return () => {
-      window.clearInterval(timer);
-      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
-    };
+    return () => window.clearInterval(timer);
   }, []);
-  useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = volume;
-  }, [volume]);
-  useEffect(() => {
-    if (pendingSeek == null) return;
-    if (audioRef.current) {
-      try {
-        audioRef.current.currentTime = pendingSeek;
-      } catch {
-        handoffSeekRef.current = pendingSeek;
-      }
-    }
-    usePlayer.getState().clearSeek();
-  }, [pendingSeek]);
-  useEffect(() => {
-    if (!initialTrackId || !('mediaSession' in navigator)) return;
-    try {
-      const st = usePlayer.getState();
-      const raw = st.currentArtworkLarge || st.currentArtwork;
-      const proxied = raw ? tunnelImageUrl(raw) : undefined;
-      const artwork = proxied
-        ? [
-            { src: proxied, sizes: '256x256', type: 'image/jpeg' },
-            { src: proxied, sizes: '512x512', type: 'image/jpeg' },
-          ]
-        : [
-            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          ];
 
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: st.currentVersionLabel ? `${st.currentTitle} (${st.currentVersionLabel})` : st.currentTitle,
-        artist: st.currentArtist,
-        album: st.currentAlbum || 'Pulse',
-        artwork,
-      });
-    } catch {
-      /* ignore */
-    }
-  // MediaSession action handlers (lock-screen controls)
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    const p = () => usePlayer.getState();
-    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
-      try {
-        navigator.mediaSession.setActionHandler(action, handler);
-      } catch {
-        /* action unsupported on this browser */
-      }
-    };
-
-    safeSet('play', () => {
-      p().setPlaying(true);
-      audioRef.current?.play().catch(() => {});
-    });
-    safeSet('pause', () => {
-      p().setPlaying(false);
-      audioRef.current?.pause();
-    });
-    safeSet('previoustrack', () => p().prev());
-    safeSet('nexttrack', () => p().next());
-    safeSet('seekto', (d) => {
-      if (typeof d.seekTime === 'number') p().seek(d.seekTime);
-    });
-    safeSet('seekbackward', (d) => {
-      const offset = d.seekOffset || 10;
-      p().seek(Math.max(0, p().currentTime - offset));
-    });
-    safeSet('seekforward', (d) => {
-      const offset = d.seekOffset || 10;
-      const max = p().duration || 9999;
-      p().seek(Math.min(max, p().currentTime + offset));
-    });
-  }, []);
+  // Hidden native <audio> element for uninterrupted iOS & Android background playback
+  return <audio ref={audioRef} preload="auto" playsInline className="hidden" />;
 }
-  }, [initialTrackId])
-  return (
-    <div>
-      <audio ref={audioRef} preload="auto" playsInline style={{ display: 'none' }} />
-      <div ref={ytContainerRef} style={{ display: 'none' }} />
-    </div>
-  );
