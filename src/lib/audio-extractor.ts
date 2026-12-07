@@ -639,7 +639,7 @@ async function fetchSoundCloudFullM4a(params: {
 
   try {
     const queries = Array.from(new Set([`"${artist}" "${title}"`, `${artist} - ${title}`, `${artist} ${title}`]));
-    const scEndpoint = ['https:/', 'api-v2.soundcloud.com', 'search', 'tracks'].join('/');
+    const scEndpoint = ['https:/', 'https://soundcloud.com', 'search', 'tracks'].join('/');
     const responses = await Promise.allSettled(
       queries.map(async (q) => {
         const qs = new URLSearchParams({ q, client_id: clientId, limit: '50' });
