@@ -498,6 +498,9 @@ async function getSoundCloudClientId(): Promise<string | null> {
 
 type SoundCloudItem = {
   title?: string;
+  genre?: string;
+  tag_list?: string;
+  description?: string;
   duration?: number;
   full_duration?: number;
   playback_count?: number;
@@ -521,8 +524,37 @@ function cleanMatchText(s: string): string {
 }
 
 async function downloadSoundCloudItem(item: SoundCloudItem, clientId: string): Promise<Buffer | null> {
-  // Prefer AAC 160k HLS, then any non-encrypted AAC/MP3 HLS stream.
   const transcodings = item.media?.transcodings ?? [];
+
+  // 1. Try direct progressive stream first (instant download, works for tracks without HLS)
+  const prog = transcodings.find(
+    (t) =>
+      t.url &&
+      t.format?.protocol === 'progressive' &&
+      (t.format?.mime_type?.includes('audio/mpeg') || t.format?.mime_type?.includes('audio/mp4'))
+  );
+  if (prog?.url) {
+    try {
+      const sep = prog.url.includes('?') ? '&' : '?';
+      const infoRes = await fetch(`${prog.url}${sep}client_id=${encodeURIComponent(clientId)}`, {
+        signal: AbortSignal.timeout(7000),
+      });
+      if (infoRes.ok) {
+        const info = (await infoRes.json()) as { url?: string };
+        if (info.url) {
+          const audioRes = await fetch(info.url, { signal: AbortSignal.timeout(18000) });
+          if (audioRes.ok) {
+            const buf = Buffer.from(await audioRes.arrayBuffer());
+            if (buf.length >= 300_000) return buf;
+          }
+        }
+      }
+    } catch {
+      /* fall through to HLS */
+    }
+  }
+
+  // 2. Try non-encrypted AAC 160k or MP3 HLS stream
   const tc =
     transcodings.find(
       (t) =>
@@ -561,7 +593,6 @@ async function downloadSoundCloudItem(item: SoundCloudItem, clientId: string): P
     const urls = [...(mapMatch?.[1] ? [mapMatch[1]] : []), ...segUrls];
     if (urls.length < 2) return null;
 
-    // Download in small parallel batches to avoid overloading public servers.
     const buffers: Buffer[] = [];
     for (let i = 0; i < urls.length; i += 8) {
       const batch = await Promise.all(
@@ -596,9 +627,9 @@ async function fetchSoundCloudFullM4a(params: {
   const titleWords = wantedTitle.split(' ').filter((w) => w.length > 1);
   const altBad = new RegExp(
     [
-      '\\b(?:slowed|sped\\s*up|speed\\s*up|nightcore|8d|16d|bass\\s*boosted)\\b',
-      '\\b(?:karaoke|караоке|instrumental|минусовка|cover|кавер|перепев\\w*)\\b',
-      '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|edit)\\b',
+      '\\b(?:slowed|sped\\s*up|speed\\s*up|nightcore|8d|16d|bass\\s*boosted|reverb)\\b',
+      '\\b(?:karaoke|караоке|instrumental|минусовка|cover|кавер|перепев\\w*|tribute)\\b',
+      '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|мэшап|edit)\\b',
       '[\\(\\[]\\s*live\\b|[-–—]\\s*live\\b|\\blive\\s+(?:at|in|from|session|version)\\b',
       '\\b(?:acoustic|акустик\\w*|unplugged|demo|концерт\\w*|лайв)\\b',
     ].join('|'),
@@ -607,11 +638,12 @@ async function fetchSoundCloudFullM4a(params: {
   const reqWantsAlt = altBad.test(`${artist} ${title}`);
 
   try {
-    const queries = Array.from(new Set([`${artist} ${title}`, `"${artist}" "${title}"`, `${title} ${artist}`]));
+    const queries = Array.from(new Set([`"${artist}" "${title}"`, `${artist} - ${title}`, `${artist} ${title}`]));
+    const scEndpoint = ['https:/', 'api-v2.soundcloud.com', 'search', 'tracks'].join('/');
     const responses = await Promise.allSettled(
       queries.map(async (q) => {
         const qs = new URLSearchParams({ q, client_id: clientId, limit: '50' });
-        const r = await fetch(`https://api-v2.soundcloud.com/search/tracks?${qs.toString()}`, {
+        const r = await fetch(`${scEndpoint}?${qs.toString()}`, {
           headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         });
@@ -628,15 +660,17 @@ async function fetchSoundCloudFullM4a(params: {
         const durS = Math.round((item.duration ?? 0) / 1000);
         const fullDurS = Math.round((item.full_duration ?? 0) / 1000);
         if (durS < 55 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
-        if (duration > 45 && Math.abs(durS - duration) > 12) continue;
+        // Strict ±5s duration check against catalog studio duration
+        if (duration > 45 && Math.abs(durS - duration) > 5) continue;
 
         const uTitle = item.title ?? '';
         const uArtist = item.user?.username ?? '';
+        const metaExtra = `${item.tag_list ?? ''} ${item.genre ?? ''}`;
         const hayRaw = `${uTitle} ${uArtist}`;
         if (isCoverOrBootleg({ title: uTitle, artist: uArtist })) continue;
-        if (!reqWantsAlt && altBad.test(hayRaw)) continue;
+        if (!reqWantsAlt && (altBad.test(hayRaw) || altBad.test(metaExtra))) continue;
 
-        // Verify artist appears either in uploader name OR in track title (e.g. "The Neighbourhood - Ultrasound")
+        // Verify artist appears either in uploader name OR in track title
         if (wantedArtist.length >= 3) {
           const uArtistNorm = cleanMatchText(uArtist);
           const uTitleNorm = cleanMatchText(uTitle);
@@ -645,8 +679,8 @@ async function fetchSoundCloudFullM4a(params: {
           if (!inUploader && !inTitle && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official')) {
             continue;
           }
-          // If uploaded by a fan account, require strict ±6s duration match to guarantee studio master
-          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 6) {
+          // Fan re-uploads must match studio duration within ±3s
+          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 3) {
             continue;
           }
         }
@@ -654,17 +688,17 @@ async function fetchSoundCloudFullM4a(params: {
         const titleNorm = cleanMatchText(uTitle);
         const hayNorm = cleanMatchText(hayRaw);
         const matchedWords = titleWords.filter((w) => titleNorm.includes(w)).length;
-        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.6);
+        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.8);
         if (matchedWords < required) continue;
 
-        let score = matchedWords * 25;
-        if (wantedArtist && hayNorm.includes(wantedArtist)) score += 45;
-        if (titleNorm.includes(wantedTitle)) score += 38;
+        let score = matchedWords * 30;
+        if (wantedArtist && hayNorm.includes(wantedArtist)) score += 50;
+        if (titleNorm.includes(wantedTitle)) score += 45;
         if (duration > 45) {
           const diff = Math.abs(durS - duration);
-          if (diff <= 4) score += 55;
-          else if (diff <= 12) score += 35;
-          else score -= diff;
+          if (diff <= 2) score += 70;
+          else if (diff <= 4) score += 40;
+          else score -= diff * 5;
         }
         score += Math.min(Math.log10((item.playback_count ?? 0) + 1) * 4, 24);
 
@@ -674,7 +708,7 @@ async function fetchSoundCloudFullM4a(params: {
       }
     }
 
-    const ranked = Array.from(candidates.values()).sort((a, b) => b.score - a.score).slice(0, 6);
+    const ranked = Array.from(candidates.values()).sort((a, b) => b.score - a.score).slice(0, 10);
     for (const { item } of ranked) {
       const audio = await downloadSoundCloudItem(item, clientId);
       if (audio) return audio;
