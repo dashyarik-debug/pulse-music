@@ -463,7 +463,66 @@ export async function extractFullTrackViaSsYoutube(urlOrVideoId: string): Promis
     artworkUrl: extracted.artworkUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
   };
 }
+// ———————————————————————— Tier 1.5: Cobalt Public API Instances (YouTube Music - Topic) ————————————————————————
 
+const COBALT_INSTANCES = [
+  'https://kwiatekmiki.com',
+  'https://canine.tools',
+  'https://cobalt.best',
+  'https://timelessnesses.me',
+  'https://3kh0.net',
+];
+
+async function fetchCobaltYoutubeAudio(videoId: string): Promise<{ buffer: Buffer; ext: 'm4a' | 'mp3' } | null> {
+  const ytUrl = `https://youtube.com{encodeURIComponent(videoId)}`;
+  const instances = [...COBALT_INSTANCES].sort(() => Math.random() - 0.5);
+
+  for (const base of instances.slice(0, 4)) {
+    try {
+      const apiRes = await fetch(base, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'PulseMusic/2.0',
+        },
+        body: JSON.stringify({
+          url: ytUrl,
+          downloadMode: 'audio',
+          audioFormat: 'mp3',
+          audioBitrate: '128',
+        }),
+        signal: AbortSignal.timeout(7500),
+      });
+
+      if (!apiRes.ok) continue;
+      const data = (await apiRes.json()) as {
+        status?: string;
+        url?: string;
+        tunnel?: string[];
+      };
+
+      const streamUrl = data.url || data.tunnel?.[0];
+      if (!streamUrl || (data.status && data.status === 'error')) continue;
+
+      const audioRes = await fetch(streamUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(18000),
+      });
+      if (!audioRes.ok) continue;
+
+      const buf = Buffer.from(await audioRes.arrayBuffer());
+      if (buf.length < 300_000) continue;
+
+      const ct = audioRes.headers.get('content-type') ?? '';
+      const ext: 'm4a' | 'mp3' = ct.includes('mp4') || ct.includes('m4a') ? 'm4a' : 'mp3';
+      return { buffer: ext === 'm4a' ? remuxFmp4ToStandardM4a(buf) : buf, ext };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
 // ———————————————————————— Tier 2: SoundCloud API v2 Full 160kbps AAC M4A Fetcher ————————————————————————
 
 let cachedScClientId = '';
@@ -1179,10 +1238,32 @@ export async function getOrBuildCachedFullAudio(params: {
         };
       };
 const attemptedVideos = new Set<string>();
+     const attemptedVideos = new Set<string>();
       const tryYoutubeCandidates = async (videos: string[]): Promise<CachedAudioFile | null> => {
         for (const vid of videos.slice(0, 2)) {
           if (!vid || attemptedVideos.has(vid)) continue;
           attemptedVideos.add(vid);
+
+          // 1. Try Cobalt public API first (bypasses Vercel AWS IP blocks for YouTube - Topic)
+          const cobalt = await fetchCobaltYoutubeAudio(vid);
+          if (cobalt && cobalt.buffer.length > 300_000) {
+            const finalPath = path.join(CACHE_DIR, `${safeId}.${cobalt.ext}`);
+            const tmpPath = `${finalPath}.${Date.now()}.tmp`;
+            await writeFile(tmpPath, cobalt.buffer);
+            await rename(tmpPath, finalPath);
+            void pruneAudioCacheIfNeeded();
+            return {
+              filePath: finalPath,
+              mimeType: cobalt.ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+              size: cobalt.buffer.length,
+              ext: cobalt.ext,
+              videoId: vid,
+              ssUrl: toSsYoutubeUrl(vid) ?? undefined,
+              source: 'youtube',
+            };
+          }
+
+          // 2. Fallback to direct VISIONOS extractor
           const extracted = await fetchYoutubeVisionOsM4a(vid);
           if (extracted && extracted.buffer.length > 300_000) {
             return saveM4a(extracted.buffer, 'youtube', vid);
