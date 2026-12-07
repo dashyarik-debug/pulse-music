@@ -6,25 +6,25 @@ import { tunnelImageUrl } from '@/lib/region';
 import { idbGetTrack } from '@/lib/idb';
 
 type AudioEngineProps = {
-  /** Track ID to start playing */
   initialTrackId?: string;
 };
 
-/**
- * Uninterruptible Background & Screen-Off Native Audio Engine:
- * - Plays tracks natively through HTML5 <audio> (/api/stream)
- * - Continues playing when minimizing/exiting the app or locking/turning off the phone screen on Android & iPhone
- * - Syncs with OS lock-screen controls via MediaSession API
- */
+declare global {
+  interface Window {
+    YT?: any;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
 export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<any>(null);
+  const modeRef = useRef<'native' | 'youtube'>('native');
   const objectUrlRef = useRef<string | null>(null);
-  const handoffSeekRef = useRef<number | null>(null);
   const lastPositionUpdateRef = useRef<number>(0);
-  const stallCheckRef = useRef<{ time: number; at: number }>({ time: 0, at: Date.now() });
   const requestSeqRef = useRef(0);
 
-  // Pull current playback state from Zustand store
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const playing = usePlayer((s) => s.playing);
@@ -35,302 +35,275 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
   const track = index >= 0 && index < queue.length ? queue[index] : undefined;
   const activeTrackId = track?.id ?? initialTrackId;
 
-  // ———————————————————————— 1. Primary Native HTML5 <audio> Loader ————————————————————————
-  useEffect(() => {
+  const stopAll = () => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    if (ytPlayerRef.current?.stopVideo) {
+      try {
+        ytPlayerRef.current.stopVideo();
+      } catch {}
+    }
+  };
 
+  const playYouTube = (videoId: string) => {
+    modeRef.current = 'youtube';
+    const initPlayer = () => {
+      if (!ytContainerRef.current) return;
+      if (ytPlayerRef.current?.loadVideoById) {
+        ytPlayerRef.current.setVolume(Math.round(usePlayer.getState().volume * 100));
+        ytPlayerRef.current.loadVideoById(videoId);
+        if (!usePlayer.getState().playing) ytPlayerRef.current.pauseVideo();
+        return;
+      }
+      ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
+        height: '1',
+        width: '1',
+        videoId,
+        playerVars: { autoplay: 1, controls: 0, playsinline: 1, rel: 0 },
+        events: {
+          onReady: (e: any) => {
+            e.target.setVolume(Math.round(usePlayer.getState().volume * 100));
+            if (usePlayer.getState().playing) e.target.playVideo();
+          },
+          onStateChange: (e: any) => {
+            if (e.data === 0) {
+              const st = usePlayer.getState();
+              if ((st as any).repeat === 'one' || (st as any).repeatMode === 'one') {
+                e.target.seekTo(0);
+                e.target.playVideo();
+              } else {
+                st.next({ auto: true });
+              }
+            }
+          },
+          onError: () => {
+            const st = usePlayer.getState();
+            if (st.queue.length > 1) st.next({ auto: true, failed: true });
+            else st.setPlaying(false);
+          },
+        },
+      });
+    };
+
+    if (window.YT?.Player) {
+      initPlayer();
+    } else {
+      if (!document.querySelector('script[src*="https://youtube.com"]')) {
+        const tag = document.createElement('script');
+        tag.src = 'https://youtube.com' + '/iframe_api';
+        document.head.appendChild(tag);
+      }
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        prevReady?.();
+        initPlayer();
+      };
+    }
+  };
+  useEffect(() => {
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-
-    audio.pause();
-    audio.currentTime = 0;
-    audio.removeAttribute('src');
-    audio.load();
-    handoffSeekRef.current = null;
-    stallCheckRef.current = { time: 0, at: Date.now() };
-
+    stopAll();
     if (!activeTrackId) return;
 
-    const seqBeforeFetch = requestSeqRef.current;
-    requestSeqRef.current += 1;
+    const seq = ++requestSeqRef.current;
     let cancelled = false;
 
     const startAudio = async () => {
-          
       try {
-        // 1. Check offline track in IndexedDB first
         const offlineBlob = await idbGetTrack(activeTrackId).catch(() => null);
-        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
+        if (cancelled || requestSeqRef.current !== seq) return;
 
-        if (offlineBlob instanceof Blob) {
+        if (offlineBlob instanceof Blob && audioRef.current) {
+          modeRef.current = 'native';
           const url = URL.createObjectURL(offlineBlob);
           objectUrlRef.current = url;
-          audio.src = url;
-          audio.load();
-          if (usePlayer.getState().playing) {
-            await audio.play().catch(() => {});
-          }
+          audioRef.current.src = url;
+          audioRef.current.load();
+          if (usePlayer.getState().playing) await audioRef.current.play().catch(() => {});
           return;
         }
 
-        // 2. Resolve studio version via /api/yt-id first
-        const ytParams = new URLSearchParams({
-          trackId: activeTrackId,
-          title: track?.title || '',
-        });
+        const ytParams = new URLSearchParams({ trackId: activeTrackId, title: track?.title || '' });
         if (track?.artist) ytParams.set('artist', track.artist);
         if (track?.duration) ytParams.set('duration', String(track.duration));
 
         let resolvedYtId = '';
+        let directUrl = '';
         try {
           const ytRes = await fetch(`/api/yt-id?${ytParams.toString()}`);
           if (ytRes.ok) {
-            const ytData = (await ytRes.json()) as {
-              youtubeId?: string | null;
-              directAudioUrl?: string | null;
-            };
-            if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
-
-            if (ytData.directAudioUrl) {
-              audio.src = ytData.directAudioUrl;
-              audio.load();
-              if (usePlayer.getState().playing) {
-                await audio.play().catch(() => {});
-              }
-              return;
-            }
-            if (ytData.youtubeId) {
-              resolvedYtId = ytData.youtubeId;
-            }
+            const ytData = (await ytRes.json()) as { youtubeId?: string; directAudioUrl?: string };
+            if (cancelled || requestSeqRef.current !== seq) return;
+            directUrl = ytData.directAudioUrl || '';
+            resolvedYtId = ytData.youtubeId || '';
           }
-        } catch {
-          // Fall back to /api/stream search if /api/yt-id fails
+        } catch {}
+
+        if (directUrl && audioRef.current) {
+          modeRef.current = 'native';
+          audioRef.current.src = directUrl;
+          audioRef.current.load();
+          if (usePlayer.getState().playing) await audioRef.current.play().catch(() => {});
+          return;
         }
 
-        // 3. Request full-length audio stream from /api/stream
         const streamParams = new URLSearchParams();
         if (resolvedYtId) streamParams.set('ytId', resolvedYtId);
         if (track?.artist) streamParams.set('artist', track.artist);
         if (track?.title) streamParams.set('title', track.title);
 
         const res = await fetch(`/api/stream?${streamParams.toString()}`);
-        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
-        if (!res.ok) throw new Error(`Stream request failed: ${res.status}`);
+        if (cancelled || requestSeqRef.current !== seq) return;
 
-        const data = (await res.json()) as { url?: string; duration?: number };
-        if (cancelled || requestSeqRef.current !== seqBeforeFetch + 1) return;
-
-        if (data?.url) {
-          audio.src = data.url;
-          audio.load();
-          if (usePlayer.getState().playing) {
-            await audio.play().catch(() => {});
+        if (res.ok && audioRef.current) {
+          const data = (await res.json()) as { url?: string };
+          if (data?.url) {
+            modeRef.current = 'native';
+            audioRef.current.src = data.url;
+            audioRef.current.load();
+            if (usePlayer.getState().playing) await audioRef.current.play().catch(() => {});
+            return;
           }
-        } else {
-          throw new Error('No stream URL returned');
         }
-            } catch (err) {
+
+        if (resolvedYtId) {
+          playYouTube(resolvedYtId);
+          return;
+        }
+
+        throw new Error('No playable source found');
+      } catch (err) {
         if (cancelled) return;
-        console.error('Failed to resolve audio stream:', err);
+        console.error('Playback error:', err);
         const cur = usePlayer.getState();
-        if (cur.queue.length > 1) {
-          cur.next({ auto: true, failed: true });
-        } else {
-          cur.setPlaying(false);
-        }
+        if (cur.queue.length > 1) cur.next({ auto: true, failed: true });
+        else cur.setPlaying(false);
       }
     };
 
-
     startAudio();
-
     return () => {
       cancelled = true;
-      audio.pause();
+      stopAll();
     };
   }, [activeTrackId, track?.artist, track?.title, track?.duration, streamNonce]);
 
-  // ———————————————————————— 2. Play / Pause Sync ————————————————————————
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !activeTrackId) return;
-
-    if (playing) {
-      if (audio.src && audio.paused) {
-        audio.play().catch(() => {});
-      }
-    } else if (!audio.paused) {
-      audio.pause();
+    if (!activeTrackId) return;
+    if (modeRef.current === 'youtube' && ytPlayerRef.current) {
+      try {
+        if (playing) ytPlayerRef.current.playVideo?.();
+        else ytPlayerRef.current.pauseVideo?.();
+      } catch {}
+    } else if (audioRef.current) {
+      if (playing && audioRef.current.src && audioRef.current.paused) audioRef.current.play().catch(() => {});
+      else if (!playing && !audioRef.current.paused) audioRef.current.pause();
     }
   }, [playing, activeTrackId]);
 
-  // ———————————————————————— 3. Volume & Seek Sync ————————————————————————
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = Math.min(1, Math.max(0, volume));
+    const v = Math.min(1, Math.max(0, volume));
+    if (audioRef.current) audioRef.current.volume = v;
+    if (ytPlayerRef.current?.setVolume) {
+      try {
+        ytPlayerRef.current.setVolume(Math.round(v * 100));
+      } catch {}
     }
   }, [volume]);
 
   useEffect(() => {
-    if (pendingSeek == null) return;
-    const audio = audioRef.current;
-    if (audio && Number.isFinite(pendingSeek)) {
+    if (pendingSeek == null || !Number.isFinite(pendingSeek)) return;
+    if (modeRef.current === 'youtube' && ytPlayerRef.current?.seekTo) {
       try {
-        audio.currentTime = pendingSeek;
-      } catch {
-        handoffSeekRef.current = pendingSeek;
-      }
+        ytPlayerRef.current.seekTo(pendingSeek, true);
+      } catch {}
+    } else if (audioRef.current) {
+      try {
+        audioRef.current.currentTime = pendingSeek;
+      } catch {}
     }
-    
   }, [pendingSeek]);
 
-  // ———————————————————————— 4. Progress, Track End & MediaSession (iOS/Android Lock Screen) ————————————————————————
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const st = usePlayer.getState();
+      if (!st.playing) return;
+      let cur = 0;
+      let dur = track?.duration || st.duration || 0;
+
+      if (modeRef.current === 'youtube' && ytPlayerRef.current?.getCurrentTime) {
+        try {
+          cur = ytPlayerRef.current.getCurrentTime() || 0;
+          const ytDur = ytPlayerRef.current.getDuration?.() || 0;
+          if (ytDur > 0) dur = ytDur;
+        } catch {}
+      } else if (audioRef.current) {
+        cur = audioRef.current.currentTime || 0;
+        if (Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0) {
+          dur = audioRef.current.duration;
+        }
+      }
+
+      (st as any).setTime?.(cur, dur);
+
+      const now = Date.now();
+      if (dur > 0 && now - lastPositionUpdateRef.current >= 1000 && 'mediaSession' in navigator) {
+        lastPositionUpdateRef.current = now;
+        try {
+          navigator.mediaSession.setPositionState({ duration: dur, playbackRate: 1, position: Math.min(cur, dur) });
+        } catch {}
+      }
+    }, 500);
+
+    return () => window.clearInterval(timer);
+  }, [track?.duration]);
+
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-
-    const handleLoadedMetadata = () => {
-      if (handoffSeekRef.current != null) {
-        try {
-          audio.currentTime = handoffSeekRef.current;
-        } catch {
-          /* ignore */
-        }
-        handoffSeekRef.current = null;
-      }
-    };
-
-    const handleTimeUpdate = () => {
+    const onEnded = () => {
       const st = usePlayer.getState();
-      const dur =
-        Number.isFinite(audio.duration) && audio.duration > 0
-          ? audio.duration
-          : track?.duration || st.duration || 0;
-
-     
-             (st as any).setTime?.(audio.currentTime, dur);
-
-     
-
-      const now = Date.now();
-      if (
-        dur > 0 &&
-        now - lastPositionUpdateRef.current >= 1000 &&
-        'mediaSession' in navigator &&
-        'setPositionState' in navigator.mediaSession
-      ) {
-        lastPositionUpdateRef.current = now;
-        try {
-          navigator.mediaSession.setPositionState({
-            duration: dur,
-            playbackRate: audio.playbackRate || 1,
-            position: Math.min(Math.max(0, audio.currentTime), dur),
-          });
-        } catch {
-          /* ignore */
-        }
-      }
-    };
-
-    const handleEnded = () => {
-      const st = usePlayer.getState();
-            if ((st as any).repeat === 'one' || (st as any).repeatMode === 'one') {
-
+      if ((st as any).repeat === 'one' || (st as any).repeatMode === 'one') {
         audio.currentTime = 0;
         audio.play().catch(() => {});
       } else {
         st.next({ auto: true });
       }
     };
+    audio.addEventListener('ended', onEnded);
+    return () => audio.removeEventListener('ended', onEnded);
+  }, []);
 
-    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-
-    return () => {
-      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-    };
-  }, [track?.duration]);
-
-  // ———————————————————————— 5. OS Lock Screen Metadata & Hardware Controls ————————————————————————
   useEffect(() => {
     if (!track || !('mediaSession' in navigator)) return;
-
-   const rawCover = (track as any).cover || (track as any).artwork || (track as any).thumbnail;
-const artworkUrl = rawCover ? tunnelImageUrl(rawCover) : undefined;
-
+    const rawCover = (track as any).cover || (track as any).artwork || (track as any).thumbnail;
+    const artworkUrl = rawCover ? tunnelImageUrl(rawCover) : undefined;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title || 'Unknown Track',
       artist: track.artist || 'Unknown Artist',
-            album: (track as any).album || 'Pulse Music',
-
+      album: (track as any).album || 'Pulse Music',
       artwork: artworkUrl ? [{ src: artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
     });
-
-    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ['play', () => usePlayer.getState().setPlaying(true)],
-      ['pause', () => usePlayer.getState().setPlaying(false)],
-      ['previoustrack', () => usePlayer.getState().prev()],
-      ['nexttrack', () => usePlayer.getState().next()],
-      [
-        'seekto',
-        (details) => {
-          if (details.seekTime != null && audioRef.current) {
-            audioRef.current.currentTime = details.seekTime;
-          }
-        },
-      ],
-    ];
-
-    for (const [action, handler] of handlers) {
-      try {
-        navigator.mediaSession.setActionHandler(action, handler);
-      } catch {
-        /* ignore unsupported actions */
-      }
-    }
+    navigator.mediaSession.setActionHandler('play', () => usePlayer.getState().setPlaying(true));
+    navigator.mediaSession.setActionHandler('pause', () => usePlayer.getState().setPlaying(false));
+    navigator.mediaSession.setActionHandler('previoustrack', () => usePlayer.getState().prev());
+    navigator.mediaSession.setActionHandler('nexttrack', () => usePlayer.getState().next());
   }, [track]);
 
-  // ———————————————————————— 6. Background Watchdog (auto-skip stalled streams) ————————————————————————
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const st = usePlayer.getState();
-      const audio = audioRef.current;
-      if (!audio || !st.playing || st.index < 0) return;
-
-      if (audio.error) {
-        if (st.queue.length > 1) st.next({ auto: true, failed: true });
-        else st.setPlaying(false);
-        return;
-      }
-
-      if (audio.paused && !audio.ended && audio.src) {
-        audio.play().catch(() => {});
-        return;
-      }
-
-      const now = Date.now();
-      const progressed = Math.abs(audio.currentTime - stallCheckRef.current.time) > 0.25;
-      if (progressed) {
-        stallCheckRef.current = { time: audio.currentTime, at: now };
-        return;
-      }
-
-      if (now - stallCheckRef.current.at > 22_000) {
-        stallCheckRef.current = { time: audio.currentTime, at: now };
-        if (st.queue.length > 1) st.next({ auto: true, failed: true });
-        else st.setPlaying(false);
-      }
-    }, 4000);
-
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Hidden native <audio> element for uninterrupted iOS & Android background playback
-  return <audio ref={audioRef} preload="auto" playsInline className="hidden" />;
+  return (
+    <>
+      <audio ref={audioRef} preload="auto" playsInline className="hidden" />
+      <div className="fixed -left-[9999px] -top-[9999px] w-px h-px opacity-0 pointer-events-none">
+        <div ref={ytContainerRef} />
+      </div>
+    </>
+  );
 }
