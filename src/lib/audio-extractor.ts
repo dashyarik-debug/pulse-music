@@ -627,7 +627,13 @@ async function fetchSoundCloudFullM4a(params: {
   const wantedTitle = cleanMatchText(baseTitle);
   const wantedArtist = cleanMatchText(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
   const wantedAlbum = cleanMatchText(album);
-  const titleWords = wantedTitle.split(' ').filter((w) => w.length > 1);
+
+  // Filter out stop-words (in, the, of, a, to, on) so "Man in the Box" requires BOTH "man" AND "box"
+  const STOP_WORDS = new Set(['the', 'in', 'of', 'on', 'at', 'to', 'for', 'and', 'is', 'it', 'my', 'by']);
+  const significantWords = wantedTitle
+    .split(' ')
+    .filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+  const titleWords = significantWords.length > 0 ? significantWords : wantedTitle.split(' ').filter(Boolean);
 
   const altBad = new RegExp(
     [
@@ -635,7 +641,7 @@ async function fetchSoundCloudFullM4a(params: {
       '\\b(?:karaoke|караоке|instrumental|минусовка|cover|кавер|перепев\\w*|tribute)\\b',
       '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|мэшап|edit|snippet)\\b',
       '[\\(\\[]\\s*live\\b|[-–—]\\s*live\\b|\\blive\\s+(?:at|in|from|session|version)\\b',
-      '\\b(?:acoustic|акустик\\w*|unplugged|demo|концерт\\w*|лайв)\\b',
+      '\\b(?:acoustic|акустик\\w*|unplugged|demo|концерт\\w*|лайв|mtv)\\b',
     ].join('|'),
     'i'
   );
@@ -669,8 +675,10 @@ async function fetchSoundCloudFullM4a(params: {
       for (const item of r.value) {
         const durS = Math.round((item.duration ?? 0) / 1000);
         const fullDurS = Math.round((item.full_duration ?? 0) / 1000);
-        // Reject 30s Go+ previews or truncated snippets
         if (durS < 50 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
+
+        // Strict studio duration guard: reject Unplugged/Live/Extended/Radio versions (>4s off)
+        if (duration > 45 && Math.abs(durS - duration) > 4) continue;
 
         const uTitle = item.title ?? '';
         const uArtist = item.user?.username ?? '';
@@ -694,38 +702,36 @@ async function fetchSoundCloudFullM4a(params: {
 
         if (!inUploader && !inTitle && !isTopicOrLabel) continue;
 
+        // Require ALL significant title words to match (e.g. both "man" AND "box")
         const matchedWords = titleWords.filter((w) => uTitleNorm.includes(w)).length;
-        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.75);
-        if (matchedWords < required) continue;
+        if (matchedWords < titleWords.length) continue;
 
         // ————— STUDIO ORIGINAL RANKING FILTER —————
         let score = 0;
 
-        // 1. Official channel / artist account priority
-        if (inUploader) score += 150;
-        else if (isTopicOrLabel) score += 90;
+        // 1. Official artist channel gets massive priority over fan uploads
+        if (inUploader) score += 200;
+        else if (isTopicOrLabel) score += 110;
 
-        // 2. Exact title & artist match
-        if (uTitleNorm === wantedTitle) score += 80;
-        else if (uTitleNorm.includes(wantedTitle)) score += 45;
-        if (inTitle) score += 35;
+        // 2. Exact title match bonus
+        if (uTitleNorm === wantedTitle) score += 90;
+        else if (uTitleNorm.includes(wantedTitle)) score += 50;
+        if (inTitle) score += 30;
 
-        // 3. Album match bonus (helps rare/new albums like Ultrasound rank #1)
+        // 3. Album match bonus
         if (wantedAlbum.length >= 3 && cleanMatchText(metaExtra).includes(wantedAlbum)) {
           score += 60;
         }
 
-        // 4. Studio duration precision check against catalog master
+        // 4. Precision duration bonus (±2s = studio master)
         if (duration > 45) {
           const diff = Math.abs(durS - duration);
           if (diff <= 2) score += 120;
-          else if (diff <= 5) score += 50;
-          else if (diff <= 9) score -= 80;
-          else continue; // Reject remixes/extended/radio edits (>9s off)
+          else score += 40;
         }
 
-        // Fan re-upload safety: require strict ±3s duration match if not uploaded by official artist
-        if (!inUploader && !isTopicOrLabel && duration > 45 && Math.abs(durS - duration) > 3) {
+        // Fan re-uploads must match studio duration within ±2s
+        if (!inUploader && !isTopicOrLabel && duration > 45 && Math.abs(durS - duration) > 2) {
           continue;
         }
 
