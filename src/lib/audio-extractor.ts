@@ -700,7 +700,7 @@ async function fetchSoundCloudFullM4a(params: {
           uArtistNorm.includes('records') ||
           uArtistNorm.includes('music');
 
-        if (!inUploader && !isTopicOrLabel) continue;
+         if (!inUploader && !inTitle && !isTopicOrLabel) continue;
 
         // Require ALL significant title words to match (e.g. both "man" AND "box")
         const matchedWords = titleWords.filter((w) => uTitleNorm.includes(w)).length;
