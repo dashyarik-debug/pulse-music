@@ -1,47 +1,98 @@
 import 'server-only';
 import { NextResponse, type NextRequest } from 'next/server';
+import { AUDIUS_HOSTS } from '@/lib/audius';
+import { isCoverOrBootleg } from '@/lib/catalog';
 
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.private.coffee',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.reallyaweso.me',
-];
+export const dynamic = 'force-dynamic';
 
-const INVIDIOUS_INSTANCES = [
-  'https://invidious.snopyta.org',
-  'https://yewtu.be',
-  'https://invidious.nerdvpn.de',
-  'https://inv.nadeko.net',
-  'https://invidious.f5.si',
-];
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15';
 
-async function fetchPipedStream(videoId: string): Promise<{ url: string; duration: number } | null> {
-  const instances = [...PIPED_INSTANCES, ...INVIDIOUS_INSTANCES];
-  for (const base of instances) {
-    try {
-      const abortCtrl = new AbortController();
-      const timeoutId = setTimeout(() => abortCtrl.abort(), 4000);
-      const res = await fetch(`${base}/api/v1/streams/${encodeURIComponent(videoId)}`, {
-        method: 'GET',
-        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-        signal: abortCtrl.signal,
-      });
-      clearTimeout(timeoutId);
-      if (!res.ok) continue;
-      const data = (await res.json()) as {
-        title?: string;
-        uploaderName?: string;
-        durationSeconds?: number;
-        streams?: Array<{ type?: string; mimeType?: string; quality?: string; url?: string }>;
+function clean(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function resolveYoutubeAudioUrl(videoId: string): Promise<{ url: string; duration: number } | null> {
+  try {
+    const res = await fetch('https://youtube.com' + '/youtubei/v1/player', {
+
+      method: 'POST',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000),
+      headers: { 'Content-Type': 'application/json', 'User-Agent': UA },
+      body: JSON.stringify({
+        context: { client: { clientName: 'VISIONOS', clientVersion: '1.02', hl: 'ru', gl: 'RU' } },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+      }),
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      playabilityStatus?: { status?: string };
+      videoDetails?: { lengthSeconds?: string };
+      streamingData?: {
+        adaptiveFormats?: Array<{ itag?: number; url?: string; mimeType?: string }>;
       };
-      const dur = Math.round(data.durationSeconds ?? 0);
-      const audioStream =
-        data.streams?.find((s) => s.type === 'audio' && s.mimeType?.includes('audio/mp4')) ??
-        data.streams?.find((s) => s.type === 'audio');
-      if (!audioStream?.url) continue;
-      return { url: audioStream.url, duration: dur };
+    };
+
+    if (data.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') return null;
+
+    const fmts = data.streamingData?.adaptiveFormats ?? [];
+    const fmt =
+      fmts.find((f) => f.itag === 140 && f.url) ??
+      fmts.find((f) => f.mimeType?.startsWith('audio/mp4') && f.url) ??
+      fmts.find((f) => f.mimeType?.startsWith('audio/') && f.url);
+
+    if (!fmt?.url) return null;
+
+    return {
+      url: fmt.url,
+      duration: Math.max(0, Math.round(Number(data.videoDetails?.lengthSeconds) || 0)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAudiusUrl(artist: string, title: string): Promise<{ url: string; duration: number } | null> {
+  const wTitle = clean(title);
+  const mainArtist = artist.split(/,|&|\bfeat\.?\b/i).at(0) ?? artist;
+  const wArtist = clean(mainArtist);
+
+  for (const host of AUDIUS_HOSTS.slice(0, 3)) {
+    try {
+      const qs = new URLSearchParams({ query: `${artist} ${title}`, limit: '15' });
+      const res = await fetch(`${host}/v1/tracks/search?${qs.toString()}`, {
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) continue;
+
+      const json = (await res.json()) as {
+        data?: Array<{ id?: string; title?: string; duration?: number; user?: { name?: string } }>;
+      };
+
+      const match = (json.data ?? []).find((t) => {
+        if (!t.id || !t.title) return false;
+        if (isCoverOrBootleg({ title: t.title, artist: t.user?.name ?? '' })) return false;
+        const tTitle = clean(t.title);
+        const tArtist = clean(t.user?.name ?? '');
+        const titleOk = tTitle.includes(wTitle) || wTitle.includes(tTitle);
+        const artistOk = !wArtist || tArtist.includes(wArtist) || tTitle.includes(wArtist);
+        return titleOk && artistOk && (!t.duration || t.duration >= 45);
+      });
+
+      if (match?.id) {
+        return {
+          url: `${host}/v1/tracks/${encodeURIComponent(match.id)}/stream`,
+          duration: Math.round(match.duration ?? 0),
+        };
+      }
     } catch {
       continue;
     }
@@ -49,117 +100,27 @@ async function fetchPipedStream(videoId: string): Promise<{ url: string; duratio
   return null;
 }
 
-async function fetchInvidiousVideo(videoId: string): Promise<{ url: string; duration: number } | null> {
-  const instances = [...INVIDIOUS_INSTANCES];
-  for (const base of instances) {
-    try {
-      const abortCtrl = new AbortController();
-      const timeoutId = setTimeout(() => abortCtrl.abort(), 4000);
-      const res = await fetch(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, {
-        method: 'GET',
-        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-        signal: abortCtrl.signal,
-      });
-      clearTimeout(timeoutId);
-      if (!res.ok) continue;
-      const data = (await res.json()) as {
-        title?: string;
-        author?: string;
-        durationSeconds?: number;
-        adaptiveFormats?: Array<{ type?: string; mimeType?: string; qualityLabel?: string; url?: string; audioOnly?: boolean }>;
-        formatStreams?: Array<{ type?: string; mimeType?: string; qualityLabel?: string; url?: string; audioOnly?: boolean }>;
-      };
-      const dur = Math.round(data.durationSeconds ?? 0);
-      const allFormats = [...(data.adaptiveFormats ?? []), ...(data.formatStreams ?? [])];
-      const audioStream =
-        allFormats.find((f) => f.audioOnly !== false && f.url && /audio/i.test(f.mimeType ?? '')) ??
-        allFormats.find((f) => f.url && /^audio\//i.test(f.mimeType ?? ''));
-      if (!audioStream?.url) continue;
-      return { url: audioStream.url, duration: dur };
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-/** Resolve a full-length audio stream URL for a track using Piped/Invidious mirrors. */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const artist = searchParams.get('artist') ?? '';
-  const title = searchParams.get('title') ?? '';
-  const ytId = searchParams.get('ytId') ?? '';
+  const artist = (searchParams.get('artist') ?? '').trim();
+  const title = (searchParams.get('title') ?? '').trim();
+  const ytId = (searchParams.get('ytId') ?? '').trim();
 
-  let videoId = ytId?.trim();
-  if (!videoId && artist && title) {
-    const query = `${artist} ${title}`;
-    for (const base of PIPED_INSTANCES.slice(0, 2)) {
-      try {
-        const abortCtrl = new AbortController();
-        const timeoutId = setTimeout(() => abortCtrl.abort(), 4000);
-        const res = await fetch(`${base}/api/v1/search?q=${encodeURIComponent(query)}`, {
-          method: 'GET',
-          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-          signal: abortCtrl.signal,
-        });
-        clearTimeout(timeoutId);
-        if (!res.ok) continue;
-        const data = (await res.json()) as {
-          videos?: Array<{ videoId?: string; title?: string; uploaderName?: string; durationSeconds?: number }>;
-        };
-        if (data.videos && data.videos.length > 0) {
-          const vid = data.videos[0].videoId;
-          if (vid) {
-            const result = await fetchPipedStream(vid);
-            if (result) return NextResponse.json({ url: result.url, duration: result.duration, videoId: vid });
-          }
-        }
-      } catch {
-        continue;
-      }
+  // 1. Try direct YouTube player resolution if ytId is known
+  if (ytId) {
+    const ytStream = await resolveYoutubeAudioUrl(ytId);
+    if (ytStream) {
+      return NextResponse.json({ url: ytStream.url, duration: ytStream.duration, videoId: ytId });
     }
+  }
 
-    for (const base of INVIDIOUS_INSTANCES.slice(0, 2)) {
-      try {
-        const abortCtrl = new AbortController();
-        const timeoutId = setTimeout(() => abortCtrl.abort(), 4000);
-        const res = await fetch(`${base}/api/v1/search?q=${encodeURIComponent(query)}`, {
-          method: 'GET',
-          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-          signal: abortCtrl.signal,
-        });
-        clearTimeout(timeoutId);
-        if (!res.ok) continue;
-        const data = (await res.json()) as {
-          body?: Array<{ id?: string; title?: string; author?: string; duration?: number }>;
-        };
-        if (data.body && data.body.length > 0) {
-          const vid = data.body[0]?.id;
-          if (vid) {
-            const result = await fetchInvidiousVideo(vid);
-            if (result) return NextResponse.json({ url: result.url, duration: result.duration, videoId: vid });
-          }
-        }
-      } catch {
-        continue;
-      }
+  // 2. Fall back to Audius full-track stream by artist + title
+  if (artist && title) {
+    const audiusStream = await resolveAudiusUrl(artist, title);
+    if (audiusStream) {
+      return NextResponse.json({ url: audiusStream.url, duration: audiusStream.duration });
     }
-    return NextResponse.json({ error: 'Could not find video ID for artist/title' }, { status: 404 });
   }
 
-  if (!videoId) {
-    return NextResponse.json({ error: 'ytId or artist+title are required' }, { status: 400 });
-  }
-
-  const pipedResult = await fetchPipedStream(videoId);
-  if (pipedResult) {
-    return NextResponse.json({ url: pipedResult.url, duration: pipedResult.duration, videoId });
-  }
-
-  const invidiousResult = await fetchInvidiousVideo(videoId);
-  if (invidiousResult) {
-    return NextResponse.json({ url: invidiousResult.url, duration: invidiousResult.duration, videoId });
-  }
-
-  return NextResponse.json({ error: 'Could not find audio stream for video ID' }, { status: 404 });
+  return NextResponse.json({ error: 'Could not resolve playable audio stream' }, { status: 404 });
 }
