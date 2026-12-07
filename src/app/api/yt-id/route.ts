@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { trackResolutions } from '@/db/schema';
 import { resolveOfficialFullTrack } from '@/lib/catalog';
-import { extractYoutubeId } from '@/lib/ss-youtube';
+import { extractYoutubeVideoId } from '@/lib/ss-youtube';
 
 export const dynamic = 'force-dynamic';
 
