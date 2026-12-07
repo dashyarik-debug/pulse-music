@@ -700,7 +700,7 @@ async function fetchSoundCloudFullM4a(params: {
           uArtistNorm.includes('records') ||
           uArtistNorm.includes('music');
 
-        if (!inUploader && !inTitle && !isTopicOrLabel) continue;
+        if (!inUploader && !isTopicOrLabel) continue;
 
         // Require ALL significant title words to match (e.g. both "man" AND "box")
         const matchedWords = titleWords.filter((w) => uTitleNorm.includes(w)).length;
@@ -1131,7 +1131,7 @@ export async function getOrBuildCachedFullAudio(params: {
         isrc,
       });
 
-      if (resolved.directAudioUrl && /^https?:\/\//i.test(resolved.directAudioUrl)) {
+      if (resolved.directAudioUrl && resolved.directAudioUrl.includes('/api/stream/up_')) {
         try {
           const directRes = await fetch(resolved.directAudioUrl, { signal: AbortSignal.timeout(15000) });
           if (directRes.ok) {
