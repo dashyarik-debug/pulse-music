@@ -354,7 +354,7 @@ const handleError = () => {
 if (ytActiveRef.current) return;
 const st = usePlayer.getState();
 const curTrack = st.queue[st.index];
-const attemptKey = ${curTrack?.id ?? ''}:${streamNonce};
+const attemptKey = String(curTrack?.id ?? '') + ':' + String(streamNonce);
 if (curTrack && ytFallbackTriedForRef.current !== attemptKey) {
 ytFallbackTriedForRef.current = attemptKey;
 const seq = requestSeqRef.current;
