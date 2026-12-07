@@ -77,7 +77,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
 
         // 2. Request full-length studio stream from server API
         const params = new URLSearchParams();
-        if (track?.ytId) params.set('ytId', track.ytId);
+       
         if (track?.artist) params.set('artist', track.artist);
         if (track?.title) params.set('title', track.title);
 
@@ -115,7 +115,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
       cancelled = true;
       audio.pause();
     };
-  }, [activeTrackId, track?.ytId, track?.artist, track?.title, streamNonce]);
+  }, [activeTrackId, track?.artist, track?.title, streamNonce]);
 
   // ———————————————————————— 2. Play / Pause Sync ————————————————————————
   useEffect(() => {
