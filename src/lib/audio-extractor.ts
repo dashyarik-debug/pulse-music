@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs
 import path from 'node:path';
 import {
   isCoverOrBootleg,
-  resolveDirectFullAudioForStream,
+
   resolveOfficialFullTrack,
   
 } from './catalog';
@@ -617,21 +617,23 @@ async function fetchSoundCloudFullM4a(params: {
   artist: string;
   title: string;
   duration?: number;
+  album?: string;
 }): Promise<Buffer | null> {
   const clientId = await getSoundCloudClientId();
   if (!clientId) return null;
 
-  const { artist, title, duration = 0 } = params;
-  // Strip "(Remastered)", "(feat. ...)", "[Explicit]" from catalog title before matching words
+  const { artist, title, duration = 0, album = '' } = params;
   const baseTitle = title.replace(/\s*[\(\[][^)\]]*[\)\]]/g, '').trim() || title;
   const wantedTitle = cleanMatchText(baseTitle);
   const wantedArtist = cleanMatchText(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
+  const wantedAlbum = cleanMatchText(album);
   const titleWords = wantedTitle.split(' ').filter((w) => w.length > 1);
+
   const altBad = new RegExp(
     [
       '\\b(?:slowed|sped\\s*up|speed\\s*up|nightcore|8d|16d|bass\\s*boosted|reverb)\\b',
       '\\b(?:karaoke|караоке|instrumental|минусовка|cover|кавер|перепев\\w*|tribute)\\b',
-      '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|мэшап|edit)\\b',
+      '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|мэшап|edit|snippet)\\b',
       '[\\(\\[]\\s*live\\b|[-–—]\\s*live\\b|\\blive\\s+(?:at|in|from|session|version)\\b',
       '\\b(?:acoustic|акустик\\w*|unplugged|demo|концерт\\w*|лайв)\\b',
     ].join('|'),
@@ -640,7 +642,13 @@ async function fetchSoundCloudFullM4a(params: {
   const reqWantsAlt = altBad.test(`${artist} ${title}`);
 
   try {
-    const queries = Array.from(new Set([`${artist} - ${baseTitle}`, `${artist} ${baseTitle}`, `"${artist}" "${baseTitle}"`]));
+    const queries = Array.from(
+      new Set([
+        `"${artist}" "${baseTitle}"`,
+        `${artist} - ${baseTitle}`,
+        album ? `${artist} ${baseTitle} ${album}` : `${artist} ${baseTitle}`,
+      ])
+    );
     const scHost = 'api-v2' + '.soundcloud.com';
     const responses = await Promise.allSettled(
       queries.map(async (q) => {
@@ -661,48 +669,67 @@ async function fetchSoundCloudFullM4a(params: {
       for (const item of r.value) {
         const durS = Math.round((item.duration ?? 0) / 1000);
         const fullDurS = Math.round((item.full_duration ?? 0) / 1000);
+        // Reject 30s Go+ previews or truncated snippets
         if (durS < 50 || (fullDurS > 0 && durS < fullDurS - 5)) continue;
-        // Allow ±10s difference for album silence / mastering variations
-        if (duration > 45 && Math.abs(durS - duration) > 10) continue;
 
         const uTitle = item.title ?? '';
         const uArtist = item.user?.username ?? '';
-        const metaExtra = `${item.tag_list ?? ''} ${item.genre ?? ''}`;
+        const metaExtra = `${item.tag_list ?? ''} ${item.genre ?? ''} ${item.description ?? ''}`;
         const hayRaw = `${uTitle} ${uArtist}`;
+
         if (isCoverOrBootleg({ title: uTitle, artist: uArtist })) continue;
         if (!reqWantsAlt && (altBad.test(hayRaw) || altBad.test(metaExtra))) continue;
 
-        // Verify artist appears either in uploader name OR in track title
-        if (wantedArtist.length >= 3) {
-          const uArtistNorm = cleanMatchText(uArtist);
-          const uTitleNorm = cleanMatchText(uTitle);
-          const inUploader = uArtistNorm.includes(wantedArtist) || wantedArtist.includes(uArtistNorm);
-          const inTitle = uTitleNorm.includes(wantedArtist);
-          if (!inUploader && !inTitle && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official')) {
-            continue;
-          }
-          // Fan re-uploads must match studio duration within ±7s
-          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 7) {
-            continue;
-          }
-        }
+        const uArtistNorm = cleanMatchText(uArtist);
+        const uTitleNorm = cleanMatchText(uTitle);
+        const inUploader =
+          wantedArtist.length >= 2 &&
+          (uArtistNorm.includes(wantedArtist) || wantedArtist.includes(uArtistNorm));
+        const inTitle = wantedArtist.length >= 2 && uTitleNorm.includes(wantedArtist);
+        const isTopicOrLabel =
+          uArtistNorm.includes('topic') ||
+          uArtistNorm.includes('official') ||
+          uArtistNorm.includes('records') ||
+          uArtistNorm.includes('music');
 
-        const titleNorm = cleanMatchText(uTitle);
-        const hayNorm = cleanMatchText(hayRaw);
-        const matchedWords = titleWords.filter((w) => titleNorm.includes(w)).length;
-        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.7);
+        if (!inUploader && !inTitle && !isTopicOrLabel) continue;
+
+        const matchedWords = titleWords.filter((w) => uTitleNorm.includes(w)).length;
+        const required = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.75);
         if (matchedWords < required) continue;
 
-        let score = matchedWords * 30;
-        if (wantedArtist && hayNorm.includes(wantedArtist)) score += 50;
-        if (titleNorm.includes(wantedTitle)) score += 45;
+        // ————— STUDIO ORIGINAL RANKING FILTER —————
+        let score = 0;
+
+        // 1. Official channel / artist account priority
+        if (inUploader) score += 150;
+        else if (isTopicOrLabel) score += 90;
+
+        // 2. Exact title & artist match
+        if (uTitleNorm === wantedTitle) score += 80;
+        else if (uTitleNorm.includes(wantedTitle)) score += 45;
+        if (inTitle) score += 35;
+
+        // 3. Album match bonus (helps rare/new albums like Ultrasound rank #1)
+        if (wantedAlbum.length >= 3 && cleanMatchText(metaExtra).includes(wantedAlbum)) {
+          score += 60;
+        }
+
+        // 4. Studio duration precision check against catalog master
         if (duration > 45) {
           const diff = Math.abs(durS - duration);
-          if (diff <= 3) score += 70;
-          else if (diff <= 6) score += 40;
-          else score -= diff * 3;
+          if (diff <= 2) score += 120;
+          else if (diff <= 5) score += 50;
+          else if (diff <= 9) score -= 80;
+          else continue; // Reject remixes/extended/radio edits (>9s off)
         }
-        score += Math.min(Math.log10((item.playback_count ?? 0) + 1) * 4, 24);
+
+        // Fan re-upload safety: require strict ±3s duration match if not uploaded by official artist
+        if (!inUploader && !isTopicOrLabel && duration > 45 && Math.abs(durS - duration) > 3) {
+          continue;
+        }
+
+        score += Math.min(Math.log10((item.playback_count ?? 0) + 1) * 5, 30);
 
         const key = item.permalink_url ?? `${uArtist}:${uTitle}:${durS}`;
         const prev = candidates.get(key);
@@ -720,7 +747,6 @@ async function fetchSoundCloudFullM4a(params: {
   }
   return null;
 }
-
 // ———————————————————————— Tier 2.5: Piped / Invidious YouTube Mirror Fallback ————————————————————————
 // Used when direct youtube.com is blocked (Vercel datacenter IP). Same video IDs,
 // different origin, with strict duration ±3s and original-artist verification.
@@ -1228,35 +1254,7 @@ const attemptedVideos = new Set<string>();
         }
       }
 
-      // 6. Internet Archive / Audius verified full MP3 fallback.
-      const fallbackUrl = await resolveDirectFullAudioForStream({
-        trackId: params.trackId,
-        artist,
-        title,
-        duration,
-      });
-      if (fallbackUrl && /^https?:\/\//i.test(fallbackUrl)) {
-        const fbRes = await fetch(fallbackUrl, { signal: AbortSignal.timeout(18000) });
-        if (fbRes.ok) {
-          const buf = Buffer.from(await fbRes.arrayBuffer());
-          if (buf.length > 300_000) {
-            const contentType = fbRes.headers.get('content-type') ?? '';
-            const ext: 'm4a' | 'mp3' = contentType.includes('mp4') || contentType.includes('m4a') ? 'm4a' : 'mp3';
-            const finalPath = path.join(CACHE_DIR, `${safeId}.${ext}`);
-            const tmpPath = `${finalPath}.${Date.now()}.tmp`;
-            await writeFile(tmpPath, buf);
-            await rename(tmpPath, finalPath);
-            void pruneAudioCacheIfNeeded();
-            return {
-              filePath: finalPath,
-              mimeType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
-              size: buf.length,
-              ext,
-              source: fallbackUrl.includes('archive.org') ? 'internet_archive' : 'audius',
-            };
-          }
-        }
-      }
+      
 return null;
     } finally {
       inFlight.delete(safeId);
