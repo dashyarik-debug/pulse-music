@@ -106,7 +106,7 @@ export async function GET(req: NextRequest) {
     await db.insert(trackResolutions).values({
       trackId,
       youtubeId: result.youtubeId,
-      youtubeCandidates: result.videoIds,
+      youtubeCandidates: result.youtubeCandidates,
       directAudioUrl: result.directAudioUrl,
       source: result.source,
       versionLabel: result.versionLabel,
@@ -122,7 +122,7 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ youtubeId: result.youtubeId, videoIds: result.videoIds, directAudioUrl: result.directAudioUrl, source: result.source });
+    return NextResponse.json({ youtubeId: result.youtubeId, videoIds: result.youtubeCandidates, directAudioUrl: result.directAudioUrl, source: result.source });
   } catch (err) {
     console.error('yt-id resolver error:', err);
     return NextResponse.json(
