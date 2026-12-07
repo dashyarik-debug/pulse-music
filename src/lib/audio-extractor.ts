@@ -5,7 +5,7 @@ import {
   isCoverOrBootleg,
   resolveDirectFullAudioForStream,
   resolveOfficialFullTrack,
-  resolveOfficialPreview,
+  
 } from './catalog';
 import { extractYoutubeVideoId, parseYoutubeTrackMeta, toSsYoutubeUrl } from './ss-youtube';
 
@@ -636,14 +636,19 @@ async function fetchSoundCloudFullM4a(params: {
         if (isCoverOrBootleg({ title: uTitle, artist: uArtist })) continue;
         if (!reqWantsAlt && altBad.test(hayRaw)) continue;
 
-        // Original-artist verification: skip SoundCloud uploads by a clearly
-        // different artist (likely a cover / remix / live by someone else).
+        // Verify artist appears either in uploader name OR in track title (e.g. "The Neighbourhood - Ultrasound")
         if (wantedArtist.length >= 3) {
           const uArtistNorm = cleanMatchText(uArtist);
-          const artistNotMatch =
-            !uArtistNorm.includes(wantedArtist) && !wantedArtist.includes(uArtistNorm);
-          if (artistNotMatch && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official') && !uArtistNorm.includes('music'))
+          const uTitleNorm = cleanMatchText(uTitle);
+          const inUploader = uArtistNorm.includes(wantedArtist) || wantedArtist.includes(uArtistNorm);
+          const inTitle = uTitleNorm.includes(wantedArtist);
+          if (!inUploader && !inTitle && !uArtistNorm.includes('topic') && !uArtistNorm.includes('official')) {
             continue;
+          }
+          // If uploaded by a fan account, require strict ±6s duration match to guarantee studio master
+          if (!inUploader && duration > 45 && Math.abs(durS - duration) > 6) {
+            continue;
+          }
         }
 
         const titleNorm = cleanMatchText(uTitle);
@@ -1105,8 +1110,7 @@ export async function getOrBuildCachedFullAudio(params: {
           source,
         };
       };
-
-      const attemptedVideos = new Set<string>();
+const attemptedVideos = new Set<string>();
       const tryYoutubeCandidates = async (videos: string[]): Promise<CachedAudioFile | null> => {
         for (const vid of videos.slice(0, 2)) {
           if (!vid || attemptedVideos.has(vid)) continue;
@@ -1119,17 +1123,40 @@ export async function getOrBuildCachedFullAudio(params: {
         return null;
       };
 
-      // 2. Primary: all cached/ranked YouTube candidates (up to 12, not 4)
       const candidates =
         resolved.youtubeCandidates.length > 0
           ? resolved.youtubeCandidates
           : resolved.youtubeId
             ? [resolved.youtubeId]
             : [];
-      const firstYoutube = await tryYoutubeCandidates(candidates);
-      if (firstYoutube) return firstYoutube;
 
-      // 3. Cached videos may have become private/blocked: force a completely fresh multi-query internet search.
+      // Run YouTube + SoundCloud IN PARALLEL so Vercel doesn't waste 20s waiting on blocked YouTube IPs
+      const ytTask = tryYoutubeCandidates(candidates);
+      const scTask =
+        artist && title
+          ? fetchSoundCloudFullM4a({ artist, title, duration }).then((buf) =>
+              buf && buf.length > 300_000 ? saveM4a(buf, 'soundcloud') : null
+            )
+          : Promise.resolve(null);
+
+      // Return whichever full studio track finishes first!
+      const fastWinner = await new Promise<CachedAudioFile | null>((resolve) => {
+        let pending = 2;
+        const onDone = (res: CachedAudioFile | null) => {
+          if (res) {
+            resolve(res);
+            return;
+          }
+          pending -= 1;
+          if (pending <= 0) resolve(null);
+        };
+        void ytTask.then(onDone);
+        void scTask.then(onDone);
+      });
+
+      if (fastWinner) return fastWinner;
+
+      // Fresh search fallback if cached candidates failed
       const refreshed = await resolveOfficialFullTrack({
         trackId: params.trackId,
         artist,
@@ -1146,45 +1173,6 @@ export async function getOrBuildCachedFullAudio(params: {
             : [];
       const refreshedYoutube = await tryYoutubeCandidates(refreshedCandidates);
       if (refreshedYoutube) return refreshedYoutube;
-
-      // 3.5. Piped / Invidious mirror fallback (same YouTube video IDs, different origin — bypasses datacenter IP blocks).
-      if (artist && title) {
-        const mirrorCandidates =
-          refreshed.youtubeCandidates.length > 0
-            ? refreshed.youtubeCandidates
-            : refreshed.youtubeId
-              ? [refreshed.youtubeId]
-              : candidates.length > 0
-                ? candidates
-                : [];
-        if (mirrorCandidates.length > 0) {
-          const mirrorRes = await fetchMirrorAudio(mirrorCandidates, duration, artist);
-          if (mirrorRes && mirrorRes.buffer.length > 300_000) {
-            const { artist: mArtist, title: mTitle } = parseYoutubeTrackMeta(
-              mirrorRes.rawTitle,
-              mirrorRes.rawAuthor
-            );
-            // Only accept if artist/title roughly match the request (extra safety beyond instance-level check).
-            const artistOk =
-              !artist ||
-              cleanMatchText(mArtist).includes(normArtistForMirror(artist)) ||
-              normArtistForMirror(artist).includes(cleanMatchText(mArtist));
-            const titleOk =
-              !title ||
-              cleanMatchText(mTitle).includes(cleanMatchText(title).split(' ')[0] ?? '');
-            if (artistOk && titleOk) {
-              return saveM4a(mirrorRes.buffer, 'youtube', mirrorCandidates[0]);
-            }
-          }
-        }
-      }
-
-      // 4. SoundCloud public full streams — multiple searches, exact title/artist/duration ranking.
-      if (artist && title) {
-        const scBuf = await fetchSoundCloudFullM4a({ artist, title, duration });
-        if (scBuf && scBuf.length > 300_000) return saveM4a(scBuf, 'soundcloud');
-      }
-
       // 5. FreeToUse v3 — officially licensed full MP3s (no API key).
       if (artist && title) {
         const ftuBuf = await fetchFreeToUseExactMp3({ artist, title, duration });
@@ -1233,49 +1221,7 @@ export async function getOrBuildCachedFullAudio(params: {
           }
         }
       }
-
-      // 7. Last resort: official 30-second preview from Deezer / iTunes
-      // (correct track, 30s clip — better than a wrong track or 404).
-      if (artist && title) {
-        const preview = await resolveOfficialPreview({
-          trackId: params.trackId,
-          artist,
-          title,
-          duration,
-          isrc,
-        });
-        if (preview.previewUrl) {
-          try {
-            const pvRes = await fetch(preview.previewUrl, {
-              signal: AbortSignal.timeout(15000),
-              headers: { 'User-Agent': 'Mozilla/5.0' },
-            });
-            if (pvRes.ok) {
-              const pvBuf = Buffer.from(await pvRes.arrayBuffer());
-              if (pvBuf.length > 80_000) {
-                const ct = pvRes.headers.get('content-type') ?? '';
-                const ext: 'm4a' | 'mp3' = ct.includes('mp4') || ct.includes('m4a') ? 'm4a' : 'mp3';
-                const finalPath = path.join(CACHE_DIR, `${safeId}.${ext}`);
-                const tmpPath = `${finalPath}.${Date.now()}.tmp`;
-                await writeFile(tmpPath, pvBuf);
-                await rename(tmpPath, finalPath);
-                void pruneAudioCacheIfNeeded();
-                return {
-                  filePath: finalPath,
-                  mimeType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
-                  size: pvBuf.length,
-                  ext,
-                  source: preview.source === 'deezer' ? 'deezer_preview' : 'itunes_preview',
-                };
-              }
-            }
-          } catch {
-            /* fall through to null */
-          }
-        }
-      }
-
-      return null;
+return null;
     } finally {
       inFlight.delete(safeId);
     }
@@ -1284,3 +1230,4 @@ export async function getOrBuildCachedFullAudio(params: {
   inFlight.set(safeId, job);
   return job;
 }
+      
