@@ -8,7 +8,7 @@ import {
   
 } from './catalog';
 import { extractYoutubeVideoId, parseYoutubeTrackMeta, toSsYoutubeUrl } from './ss-youtube';
-
+import { detectVersion, requestedAlternate } from './version-label';
 const CACHE_DIR = '/tmp/pulse-audio-cache';
 const MAX_CACHED_FILES = 60;
 
@@ -746,7 +746,10 @@ async function fetchSoundCloudFullM4a(params: {
 
         if (isCoverOrBootleg({ title: uTitle, artist: uArtist })) continue;
         if (!reqWantsAlt && (altBad.test(hayRaw) || altBad.test(metaExtra))) continue;
-
+const userWantsAlt = requestedAlternate(title, artist);
+        if (!userWantsAlt && detectVersion(uTitle, uArtist, item.tag_list, item.genre).kind !== 'studio') {
+          continue;
+        }
         const uArtistNorm = cleanMatchText(uArtist);
         const uTitleNorm = cleanMatchText(uTitle);
         const inUploader =
