@@ -473,8 +473,8 @@ const COBALT_INSTANCES = [
   'https://3kh0.net',
 ];
 
-const ytUrl = 'https://' + 'www.youtube.com/watch?v=' + encodeURIComponent(videoId);
-  const ytUrl = `https://youtube.com{encodeURIComponent(videoId)}`;
+async function fetchCobaltYoutubeAudio(videoId: string): Promise<{ buffer: Buffer; ext: 'm4a' | 'mp3' } | null> {
+  const ytUrl = 'https://' + 'https://youtube.com' + encodeURIComponent(videoId);
   const instances = [...COBALT_INSTANCES].sort(() => Math.random() - 0.5);
 
   for (const base of instances.slice(0, 4)) {
