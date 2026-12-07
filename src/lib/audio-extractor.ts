@@ -473,7 +473,7 @@ const COBALT_INSTANCES = [
   'https://3kh0.net',
 ];
 
-async function fetchCobaltYoutubeAudio(videoId: string): Promise<{ buffer: Buffer; ext: 'm4a' | 'mp3' } | null> {
+const ytUrl = 'https://' + 'www.youtube.com/watch?v=' + encodeURIComponent(videoId);
   const ytUrl = `https://youtube.com{encodeURIComponent(videoId)}`;
   const instances = [...COBALT_INSTANCES].sort(() => Math.random() - 0.5);
 
@@ -1237,7 +1237,7 @@ export async function getOrBuildCachedFullAudio(params: {
           source,
         };
       };
-const attemptedVideos = new Set<string>();
+
      const attemptedVideos = new Set<string>();
       const tryYoutubeCandidates = async (videos: string[]): Promise<CachedAudioFile | null> => {
         for (const vid of videos.slice(0, 2)) {
