@@ -148,9 +148,7 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
         handoffSeekRef.current = pendingSeek;
       }
     }
-    if (typeof usePlayer.getState().clearPendingSeek === 'function') {
-      usePlayer.getState().clearPendingSeek();
-    }
+    
   }, [pendingSeek]);
 
   // ———————————————————————— 4. Progress, Track End & MediaSession (iOS/Android Lock Screen) ————————————————————————
@@ -176,9 +174,10 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
           ? audio.duration
           : track?.duration || st.duration || 0;
 
-      if (typeof st.setTime === 'function') {
-        st.setTime(audio.currentTime, dur);
-      }
+     
+             (st as any).setTime?.(audio.currentTime, dur);
+
+     
 
       const now = Date.now();
       if (
@@ -202,7 +201,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
 
     const handleEnded = () => {
       const st = usePlayer.getState();
-      if (st.repeat === 'one') {
+            if ((st as any).repeat === 'one' || (st as any).repeatMode === 'one') {
+
         audio.currentTime = 0;
         audio.play().catch(() => {});
       } else {
@@ -229,7 +229,8 @@ export function AudioEngine({ initialTrackId }: AudioEngineProps = {}) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title || 'Unknown Track',
       artist: track.artist || 'Unknown Artist',
-      album: track.album || 'Pulse Music',
+            album: (track as any).album || 'Pulse Music',
+
       artwork: artworkUrl ? [{ src: artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
     });
 
