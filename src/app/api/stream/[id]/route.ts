@@ -78,7 +78,7 @@ async function proxyUpstreamUrl(url: string, range: string | null, sp: URLSearch
   const isDownload = sp.get('dl') === '1' && !isLive;
   const upstream = await fetch(url, {
     redirect: 'follow',
-    ...(isLive ? {} : { signal: AbortSignal.timeout(35000) }),
+    ...(isLive ? {} : { signal: AbortSignal.timeout(12000) }),
     headers: {
       ...(range && !isLive ? { Range: range } : {}),
       'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
