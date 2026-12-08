@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
     } | null = null;
 
     if (apiKey) {
-      const searchUrl = new URL('https://googleapis.com');
+      const searchUrl = new URL('https://' + 'www.googleapis.com');
       searchUrl.pathname = '/youtube/v3/search';
       searchUrl.searchParams.set('q', `${artist} - ${title} official audio`);
       searchUrl.searchParams.set('maxResults', '10');
