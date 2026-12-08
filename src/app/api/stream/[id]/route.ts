@@ -78,7 +78,7 @@ async function proxyUpstreamUrl(url: string, range: string | null, sp: URLSearch
   const isDownload = sp.get('dl') === '1' && !isLive;
   const upstream = await fetch(url, {
     redirect: 'follow',
-    ...(isLive ? {} : { signal: AbortSignal.timeout(12000) }),
+    ...(isLive ? {} : { signal: AbortSignal.timeout(35000) }),
     headers: {
       ...(range && !isLive ? { Range: range } : {}),
       'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
@@ -168,8 +168,19 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     }
   }
 
-  // 3. Catalog tracks (dz_* / it_*): Native full-length standard M4A/MP3 audio stream (works in background & screen off!)
+  // 3. Catalog tracks (dz_* / it_*): Direct studio audio stream from our Render yt-dlp server
   if (id.startsWith('dz_') || id.startsWith('it_')) {
+    const YTDLP_SERVER = 'https://pulse-ytdlp-6nyx.onrender.com'; // <-- замените на вашу точную ссылку с Render, если в ней есть суффикс
+
+    if (isWarm) {
+      const warmUrl = new URL('/stream', YTDLP_SERVER);
+      if (sp.get('artist')) warmUrl.searchParams.set('artist', sp.get('artist')!);
+      if (sp.get('title')) warmUrl.searchParams.set('title', sp.get('title')!);
+      if (sp.get('duration')) warmUrl.searchParams.set('duration', sp.get('duration')!);
+      void fetch(warmUrl.toString()).catch(() => {});
+      return NextResponse.json({ ok: true, warmed: true });
+    }
+
     // Check if linked to an internal uploaded file up_*
     try {
       const linked = await db.select().from(trackResolutions).where(eq(trackResolutions.trackId, id)).limit(1);
@@ -184,6 +195,20 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       /* continue */
     }
 
+    const streamUrl = new URL('/stream', YTDLP_SERVER);
+    if (sp.get('artist')) streamUrl.searchParams.set('artist', sp.get('artist')!);
+    if (sp.get('title')) streamUrl.searchParams.set('title', sp.get('title')!);
+    if (sp.get('duration')) streamUrl.searchParams.set('duration', sp.get('duration')!);
+
+    try {
+      const upstream = await proxyUpstreamUrl(streamUrl.toString(), range, sp, false);
+      if (upstream.ok || upstream.status === 206) {
+        return upstream;
+      }
+    } catch {
+      /* fall through to local extractor fallback */
+    }
+
     const cached = await getOrBuildCachedFullAudio({
       trackId: id,
       artist: sp.get('artist') ?? undefined,
@@ -194,10 +219,6 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
 
     if (!cached) {
       return new Response('Full audio stream unavailable', { status: 404 });
-    }
-
-    if (isWarm) {
-      return NextResponse.json({ ok: true, size: cached.size, mimeType: cached.mimeType });
     }
 
     return streamLocalFileWithRange({
@@ -211,7 +232,6 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       source: cached.source ?? 'multi_source_cache',
     });
   }
-
   // 4. Open full-length Audius track (au_<id> or legacy unprefixed <id>)
   if (isWarm) return NextResponse.json({ ok: true });
   const audiusId = id.startsWith('au_') ? id.slice(3) : id;
