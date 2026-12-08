@@ -170,7 +170,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
 
   // 3. Catalog tracks (dz_* / it_*): Direct studio audio stream from our Render yt-dlp server
   if (id.startsWith('dz_') || id.startsWith('it_')) {
-    const YTDLP_SERVER = 'https://pulse-ytdlp-6nyx.onrender.com'; // <-- замените на вашу точную ссылку с Render, если в ней есть суффикс
+    const YTDLP_SERVER = 'https://' + 'pulse-ytdlp-6nyx' + '.onrender.com'; // <-- замените на вашу точную ссылку с Render, если в ней есть суффикс
 
     if (isWarm) {
       const warmUrl = new URL('/stream', YTDLP_SERVER);
