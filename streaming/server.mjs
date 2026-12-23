@@ -28,6 +28,16 @@ const yt = [
   '--socket-timeout',
   '6',
 ];
+function failureKind(error) {
+  const message = String(error.stderr || '');
+  if (/sign in|not a bot|login required|private video/i.test(message)) return 'source-auth-required';
+  if (/403|429|blocked|unavailable in your country/i.test(message)) return 'source-restricted';
+  if (/format is not available|no video formats/i.test(message)) return 'format-unavailable';
+  if (/timed out|timeout/i.test(message) || error.killed) return 'timeout';
+  if (['version', 'duration'].includes(error.message)) return error.message;
+  if (error instanceof SyntaxError) return 'metadata';
+  return 'processing';
+}
 const execute = async (name, args, timeout) =>
   (await run(name, args, { timeout, maxBuffer: 6 * 1024 * 1024, killSignal: 'SIGKILL' })).stdout;
 const rank = (song, video) =>
@@ -62,13 +72,13 @@ async function produce(song, videoId) {
           '--max-filesize',
           '36M',
           '-f',
-          'bestaudio[ext=m4a]/bestaudio',
+          'bestaudio[ext=m4a]/bestaudio/best[height<=360][acodec!=none]',
           '--match-filter',
           '!is_live & duration > 35 & duration < 1801',
           '-o',
           input,
           '--print',
-          'after_move:%(.{title,channel,uploader,duration})j',
+          'after_move:%(.{title,channel,uploader,duration,acodec})j',
           '--',
           'https://www.youtube.com/watch?v=' + id,
         ],
@@ -90,9 +100,7 @@ async function produce(song, videoId) {
           '-map',
           '0:a:0',
           '-c:a',
-          'aac',
-          '-b:a',
-          '160k',
+          ...(/^mp4a\.40\.2$/.test(data.acodec) ? ['copy'] : ['aac', '-b:a', '160k']),
           '-movflags',
           '+faststart',
           file,
@@ -111,7 +119,7 @@ async function produce(song, videoId) {
       const { size } = await stat(file);
       return { id, file, dir, size, seconds, artist, title: data.title, expires: Date.now() + 3600000, users: 0 };
     } catch (error) {
-      console.warn('Media unavailable', error.code || 'format');
+      console.warn('Media unavailable', failureKind(error));
       await rm(dir, { recursive: true, force: true });
     }
   }
