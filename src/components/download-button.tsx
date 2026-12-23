@@ -47,7 +47,7 @@ export function DownloadButton({
       whileTap={{ scale: 0.85 }}
       onClick={start}
       aria-label={saved ? 'Скачано в приложение' : 'Скачать в приложение'}
-      title={saved ? 'Скачано в приложение (Моя музыка → Офлайн)' : 'Скачать трек в приложение (авто-ss с YouTube)'}
+      title={saved ? 'Скачано в приложение (Медиатека → Скачанные)' : 'Скачать трек в приложение'}
       className={`relative flex shrink-0 items-center gap-1.5 rounded-full p-2 transition-colors ${
         mounted && saved
           ? 'text-accent'

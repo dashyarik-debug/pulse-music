@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Palette, X } from 'lucide-react';
 import { THEME_PRESETS, useTheme } from '@/store/theme';
@@ -14,12 +14,7 @@ export function ThemePicker({ compact = false }: { compact?: boolean }) {
   const themeId = useTheme((s) => s.themeId);
   const applyTheme = useTheme((s) => s.applyTheme);
   const [open, setOpen] = useState(false);
-  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    setPortalRoot(document.body);
-  }, []);
-
+  const portalRoot = open ? document.body : null;
   const modal = open && portalRoot
     ? createPortal(
         <div

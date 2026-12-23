@@ -7,10 +7,11 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { trackResolutions, uploadedTracks } from '@/db/schema';
 import { AUDIUS_HOSTS } from '@/lib/audius';
-import { getOrBuildCachedFullAudio } from '@/lib/audio-extractor';
+import { renderAudio } from '@/lib/audio-extractor';
 import { sanitizeFilename } from '@/lib/format';
 import { resolveRadioStreamById } from '@/lib/radio';
 
+export const maxDuration = 105;
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
@@ -74,16 +75,23 @@ function streamLocalFileWithRange(opts: {
   return new Response(Readable.toWeb(nodeStream) as ReadableStream, { status: 200, headers });
 }
 
-async function proxyUpstreamUrl(url: string, range: string | null, sp: URLSearchParams, isLive = false): Promise<Response> {
+async function proxyUpstreamUrl(
+  url: string,
+  range: string | null,
+  sp: URLSearchParams,
+  isLive = false
+): Promise<Response> {
   const isDownload = sp.get('dl') === '1' && !isLive;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
   const upstream = await fetch(url, {
     redirect: 'follow',
-    ...(isLive ? {} : { signal: AbortSignal.timeout(12000) }),
+    signal: controller.signal,
     headers: {
       ...(range && !isLive ? { Range: range } : {}),
       'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
     },
-  });
+  }).finally(() => clearTimeout(timer));
 
   if (!upstream.ok && upstream.status !== 206 && upstream.status !== 304) {
     upstream.body?.cancel().catch(() => {});
@@ -97,7 +105,7 @@ async function proxyUpstreamUrl(url: string, range: string | null, sp: URLSearch
     if (v) headers.set(name, v);
   }
   if (!headers.get('content-type')) headers.set('content-type', 'audio/mpeg');
-  if (!isLive && !headers.get('accept-ranges')) headers.set('accept-ranges', 'bytes');
+
   headers.set('cache-control', isLive || isDownload ? 'private, no-store' : 'private, max-age=600');
 
   if (isDownload) {
@@ -118,8 +126,26 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const isWarm = sp.get('warm') === '1';
   const range = req.headers.get('range');
 
+  async function fromRender(query: URLSearchParams) {
+    const media = await renderAudio(query, range, isWarm, req.signal);
+    if (isWarm) return NextResponse.json({ ok: media.ok }, { status: media.ok ? 200 : media.status });
+    if (!media.ok)
+      return new Response(null, {
+        status: media.status,
+        headers: media.status === 416 ? media.headers : undefined,
+      });
+    const headers = new Headers({ 'Cache-Control': 'private, no-store', 'X-Pulse-Source': 'render' });
+    for (const key of [...PASSTHROUGH, 'x-youtube-id', 'x-duration']) {
+      const value = media.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    if (isDownload) headers.set('Content-Disposition', buildDownloadDisposition(sp));
+    return new Response(media.body, { status: media.status, headers });
+  }
+
   // 1. User-uploaded full-length audio file from disk + PostgreSQL
   if (id.startsWith('up_')) {
+    if (!process.env.DATABASE_URL) return new Response(null, { status: 503 });
     const numId = Number(id.slice(3));
     if (!Number.isInteger(numId) || numId <= 0) return new Response('Invalid upload id', { status: 400 });
 
@@ -127,10 +153,13 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const row = rows[0];
     if (!row) return new Response('Uploaded track not found', { status: 404 });
 
+    if (/^yt:[\w-]{11}$/.test(row.fileName)) {
+      return fromRender(new URLSearchParams({ video: row.fileName.slice(3) }));
+    }
     if (isWarm) return NextResponse.json({ ok: true });
 
     if (/^https?:\/\//i.test(row.fileName)) {
-      return proxyUpstreamUrl(row.fileName, range, sp, false);
+      return NextResponse.redirect(row.fileName);
     }
 
     const safeFile = path.basename(row.fileName);
@@ -157,9 +186,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   // 2. Live Radio stream (24/7 full songs over HTTPS proxy)
   if (id.startsWith('rd_')) {
     if (isWarm) return NextResponse.json({ ok: true });
-    const customUrl = sp.get('u');
-    const streamUrl =
-      customUrl && /^https?:\/\//i.test(customUrl) ? customUrl : await resolveRadioStreamById(id);
+    const streamUrl = await resolveRadioStreamById(id);
     if (!streamUrl) return new Response('Radio station unavailable', { status: 404 });
     try {
       return await proxyUpstreamUrl(streamUrl, null, sp, true);
@@ -168,61 +195,43 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     }
   }
 
-  // 3. Catalog tracks (dz_* / it_*): Fast studio audio from SoundCloud or instant 404 for browser YouTube (- Topic) fallback
+  // 3. Catalog tracks (dz_* / it_*): Native full-length standard M4A/MP3 audio stream (works in background & screen off!)
   if (id.startsWith('dz_') || id.startsWith('it_')) {
-    if (isWarm) {
-      void getOrBuildCachedFullAudio({
-        trackId: id,
-        artist: sp.get('artist') ?? undefined,
-        title: sp.get('title') ?? undefined,
-        duration: Number(sp.get('duration')) || undefined,
-        isrc: sp.get('isrc') ?? undefined,
-      }).catch(() => {});
-      return NextResponse.json({ ok: true, warmed: true });
-    }
-
-    try {
-      const linked = await db.select().from(trackResolutions).where(eq(trackResolutions.trackId, id)).limit(1);
-      const dUrl = linked[0]?.directAudioUrl;
-      if (dUrl && dUrl.includes('/api/stream/up_')) {
-        const upMatch = dUrl.match(/\/api\/stream\/(up_\d+)/);
-        if (upMatch?.[1]) {
-          return NextResponse.redirect(new URL(`/api/stream/${upMatch[1]}?${sp.toString()}`, req.nextUrl.origin));
-        }
+    const query = new URLSearchParams({
+      artist: sp.get('artist') || '',
+      title: sp.get('title') || '',
+      duration: sp.get('duration') || '0',
+    });
+    if (process.env.DATABASE_URL) {
+      const [hit] = await db
+        .select()
+        .from(trackResolutions)
+        .where(eq(trackResolutions.trackId, id))
+        .limit(1)
+        .catch(() => []);
+      if (hit && ['user', 'user_upload'].includes(hit.source)) {
+        const direct = hit.directAudioUrl;
+        const upload = direct?.match(/\/api\/stream\/(up_\d+)$/);
+        if (upload)
+          return NextResponse.redirect(new URL('/api/stream/' + upload[1] + '?' + sp.toString(), req.url));
+        if (direct && /^https:\/\//i.test(direct)) return NextResponse.redirect(direct);
+        if (hit.youtubeId) query.set('video', hit.youtubeId);
       }
-    } catch {
-      /* continue */
     }
-
-    const cached = await getOrBuildCachedFullAudio({
-      trackId: id,
-      artist: sp.get('artist') ?? undefined,
-      title: sp.get('title') ?? undefined,
-      duration: Number(sp.get('duration')) || undefined,
-      isrc: sp.get('isrc') ?? undefined,
-    });
-
-    if (!cached) {
-      return new Response('Full audio stream unavailable', { status: 404 });
-    }
-
-    return streamLocalFileWithRange({
-      fullPath: cached.filePath,
-      total: cached.size,
-      mimeType: cached.mimeType,
-      ext: cached.ext,
-      range,
-      isDownload,
-      sp,
-      source: cached.source ?? 'multi_source_cache',
-    });
+    return fromRender(query);
   }
+
   // 4. Open full-length Audius track (au_<id> or legacy unprefixed <id>)
   if (isWarm) return NextResponse.json({ ok: true });
   const audiusId = id.startsWith('au_') ? id.slice(3) : id;
   for (const host of AUDIUS_HOSTS) {
     try {
-      const res = await proxyUpstreamUrl(`${host}/v1/tracks/${encodeURIComponent(audiusId)}/stream`, range, sp, false);
+      const res = await proxyUpstreamUrl(
+        `${host}/v1/tracks/${encodeURIComponent(audiusId)}/stream`,
+        range,
+        sp,
+        false
+      );
       if (res.ok || res.status === 206 || res.status === 304) return res;
     } catch {
       continue;

@@ -105,7 +105,9 @@ export const useLibrary = create<LibraryState>()(
             },
           };
           // Keep only 120 most recent entries
-          const entries = Object.entries(history).sort((a, b) => b[1].playedAt - a[1].playedAt).slice(0, 120);
+          const entries = Object.entries(history)
+            .sort((a, b) => b[1].playedAt - a[1].playedAt)
+            .slice(0, 120);
           return { history: Object.fromEntries(entries) };
         }),
       clearHistory: () => set({ history: {} }),
@@ -160,24 +162,6 @@ function buildShuffleOrder(length: number, first: number): number[] {
   return order;
 }
 
-function trackHasNativeFullAudio(t?: Track): boolean {
-  return Boolean(
-    t &&
-      (t.isFullAudio ||
-        t.isLive ||
-        t.directAudioUrl ||
-        t.id.startsWith('up_') ||
-        t.id.startsWith('rd_') ||
-        t.id.startsWith('au_'))
-  );
-}
-
-function candidatesFor(t?: Track): string[] {
-  if (!t) return [];
-  if (t.youtubeCandidates?.length) return t.youtubeCandidates;
-  return t.youtubeId ? [t.youtubeId] : [];
-}
-
 type PlayerState = {
   queue: Track[];
   index: number;
@@ -224,8 +208,6 @@ type PlayerState = {
   setYoutubeResolution: (candidates: string[]) => void;
   tryNextYoutubeCandidate: () => string | null;
   setResolvingFull: (v: boolean) => void;
-
-  
   setVideoViewMode: (mode: VideoViewMode) => void;
   setPlaybackError: (msg: string | null) => void;
   resetAutoSkip: () => void;
@@ -242,17 +224,18 @@ type PlayerState = {
 export const usePlayer = create<PlayerState>()((set, get) => {
   /** Shared state patch applied whenever the current track changes. */
   const trackChangePatch = (chosen: Track | undefined) => {
-    const hasNativeFull = trackHasNativeFullAudio(chosen);
-    const preCands = candidatesFor(chosen);
     return {
       currentTime: 0,
       duration: chosen?.duration ?? 0,
       playing: true,
       pendingSeek: null,
       playbackError: null,
-      activeYoutubeCandidates: hasNativeFull ? [] : preCands,
+      resolvingFull: true,
+      videoViewMode: 'cover' as const,
+      streamNonce: get().streamNonce + 1,
+      activeYoutubeCandidates: [],
       activeYoutubeIndex: 0,
-      activeYoutubeId: hasNativeFull ? null : (preCands[0] ?? null),
+      activeYoutubeId: null,
     };
   };
 
@@ -276,9 +259,6 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     videoViewMode: 'cover',
     playbackError: null,
     streamNonce: 0,
-    
-    
-    
     autoSkipCount: 0,
     dlProgress: {},
     dlErrors: {},
@@ -348,7 +328,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
 
       // Guard: stop endless auto-skipping if many tracks in a row are unplayable
       const nextAutoSkip = opts?.failed ? autoSkipCount + 1 : 0;
-      if (opts?.failed && nextAutoSkip > Math.min(queue.length, 8)) {
+      if (opts?.failed && nextAutoSkip >= Math.min(queue.length, 8)) {
         set({
           playing: false,
           autoSkipCount: 0,
@@ -357,6 +337,10 @@ export const usePlayer = create<PlayerState>()((set, get) => {
         return;
       }
 
+      if (queue.length === 1 && opts?.auto && repeat === 'off') {
+        set({ playing: false, currentTime: 0, pendingSeek: 0, resolvingFull: false });
+        return;
+      }
       if (queue.length === 1) {
         set({ autoSkipCount: nextAutoSkip, ...trackChangePatch(queue[0]), pendingSeek: 0 });
         return;
@@ -378,7 +362,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
           order = buildShuffleOrder(queue.length, -1);
           pos = 0;
         } else {
-          set({ playing: false, currentTime: 0, autoSkipCount: 0 });
+          set({ playing: false, currentTime: 0, pendingSeek: 0, resolvingFull: false, autoSkipCount: 0 });
           return;
         }
         nextIndex = order[pos];
@@ -397,7 +381,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
       } else if (repeat === 'all') {
         nextIndex = 0;
       } else {
-        set({ playing: false, currentTime: 0, autoSkipCount: 0 });
+        set({ playing: false, currentTime: 0, pendingSeek: 0, resolvingFull: false, autoSkipCount: 0 });
         return;
       }
 
@@ -436,7 +420,11 @@ export const usePlayer = create<PlayerState>()((set, get) => {
       });
     },
 
-    seek: (seconds) => set({ pendingSeek: seconds, currentTime: seconds }),
+    seek: (seconds) => {
+      if (get().currentTrack()?.isLive || !Number.isFinite(seconds)) return;
+      const pos = Math.max(0, Math.min(seconds, get().duration || seconds));
+      set({ pendingSeek: pos, currentTime: pos });
+    },
     clearSeek: () => set({ pendingSeek: null }),
     // Throttled: <audio> fires timeupdate ~4x/sec; re-rendering the whole UI that often caused lag.
     setTime: (current, duration) => {
@@ -465,8 +453,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
         };
       }),
 
-    cycleRepeat: () =>
-      set((s) => ({ repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off' })),
+    cycleRepeat: () => set((s) => ({ repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off' })),
 
     setActiveYoutubeId: (vid) =>
       set({
@@ -495,8 +482,6 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     },
 
     setResolvingFull: (v) => set({ resolvingFull: v }),
-    
-    
     setVideoViewMode: (mode) => set({ videoViewMode: mode }),
     setPlaybackError: (msg) => set({ playbackError: msg }),
     resetAutoSkip: () => set({ autoSkipCount: 0 }),
@@ -504,7 +489,13 @@ export const usePlayer = create<PlayerState>()((set, get) => {
       set((s) => ({
         queue: s.queue.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       })),
-    bumpStreamNonce: () => set((s) => ({ streamNonce: s.streamNonce + 1 })),
+    bumpStreamNonce: () =>
+      set((s) => ({
+        streamNonce: s.streamNonce + 1,
+        playbackError: null,
+        resolvingFull: s.playing,
+        videoViewMode: 'cover',
+      })),
 
     stop: () =>
       set({

@@ -21,13 +21,16 @@ export function ArtImage({
   className?: string;
   preferLarge?: boolean;
 }) {
-  const [broken, setBroken] = useState(false);
+  const [broken, setBroken] = useState<string>();
   const tunnelOn = useTurbo((s) => s.enabled);
-  const rawSrc = preferLarge ? track.artworkLarge ?? track.artwork : track.artwork ?? track.artworkLarge;
-  // When the built-in VPN tunnel is ON, route covers through our server so blocked CDNs still load
-  const src = tunnelOn ? tunnelImageUrl(rawSrc) : rawSrc;
+  const rawSrc = preferLarge ? (track.artworkLarge ?? track.artwork) : (track.artwork ?? track.artworkLarge);
+  // Try the preferred source, then the alternate URL once.
+  const primary = tunnelOn ? tunnelImageUrl(rawSrc) : rawSrc;
+  const fallback = tunnelOn ? rawSrc : tunnelImageUrl(rawSrc);
+  const [failedPrimary, markFailed] = useState<string>();
+  const src = primary && primary === failedPrimary ? fallback : primary;
 
-  if (!src || broken) {
+  if (!src || broken === src) {
     const hue = hueFromId(track.id);
     return (
       <div
@@ -45,16 +48,11 @@ export function ArtImage({
     <img
       src={src}
       alt={track.title}
-      loading="lazy"
+      loading={preferLarge ? 'eager' : 'lazy'}
       draggable={false}
-      onError={(e) => {
-        // If the tunnelled image fails, try the direct URL once before showing the fallback art
-        const img = e.currentTarget;
-        if (tunnelOn && rawSrc && img.src !== rawSrc) {
-          img.src = rawSrc;
-          return;
-        }
-        setBroken(true);
+      onError={() => {
+        if (src === primary && fallback && fallback !== primary) markFailed(primary);
+        else setBroken(src);
       }}
       className={`select-none object-cover ${className}`}
     />

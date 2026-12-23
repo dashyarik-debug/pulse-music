@@ -1,5 +1,7 @@
 'use client';
 
+import { fitsDuration } from './studio';
+import { inspectDuration } from './local-music';
 import { idbGetTrack, idbPutTrack } from './idb';
 import { sanitizeFilename } from './format';
 import { toSsYoutubeUrl } from './ss-youtube';
@@ -113,6 +115,9 @@ export async function saveTrackOffline(track: Track): Promise<boolean> {
       throw new Error('Скачанный файл слишком мал или повреждён');
     }
 
+    if (total && total !== blob.size) throw new Error('Неполная загрузка');
+    if (track.duration && !fitsDuration(await inspectDuration(blob), track.duration))
+      throw new Error('Неполная версия трека');
     const enrichedTrack: Track = {
       ...track,
       isFullAudio: true,
@@ -209,7 +214,7 @@ export async function downloadYoutubeLinkToApp(
     }
 
     // Also save into local IndexedDB offline storage so it works 100% without internet!
-    await saveTrackOffline(data.track);
+    if (!(await saveTrackOffline(data.track))) return null;
     return data.track;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Ошибка скачивания с YouTube';
@@ -244,7 +249,12 @@ export async function saveTrackAsFile(track: Track): Promise<void> {
 export async function exportOfflineTrack(track: Track): Promise<boolean> {
   const blob = await idbGetTrack(track.id).catch(() => undefined);
   if (!blob) return false;
-  const ext = blob.type.includes('mp4') || blob.type.includes('m4a') ? 'm4a' : 'mp3';
+  const ext =
+    blob instanceof File
+      ? blob.name.split('.').pop() || 'mp3'
+      : blob.type.includes('mp4') || blob.type.includes('m4a')
+        ? 'm4a'
+        : 'mp3';
   const filename = `${sanitizeFilename(`${track.artist} - ${track.title}`) || 'pulse-track'}.${ext}`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

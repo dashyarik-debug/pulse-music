@@ -3,10 +3,6 @@ import { Pool } from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is required");
-}
-
 const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;
 };
@@ -15,6 +11,11 @@ export const pool =
   globalForDb.__arenaNextJsPostgresqlPool ??
   new Pool({
     connectionString: databaseUrl,
+    max: 3,
+    connectionTimeoutMillis: 2200,
+    idleTimeoutMillis: 10000,
+    query_timeout: 3500,
+    allowExitOnIdle: true,
   });
 
 if (process.env.NODE_ENV !== "production") {

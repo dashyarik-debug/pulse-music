@@ -1,11 +1,12 @@
 'use client';
+import { clientTimeout } from '@/lib/client-timeout';
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { ArrowUpRight, Download, Flame, Play, Radio, RefreshCw, Sparkles, Upload } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Play, Radio, RefreshCw, Upload } from 'lucide-react';
 import type { ArtistSummary, Track } from '@/lib/types';
-import { greeting } from '@/lib/format';
+import { TurboShield } from '@/components/turbo-shield';
 import { GENRES } from '@/lib/genres';
 import { usePlayer } from '@/store/app';
 import { ArtImage } from '@/components/art-image';
@@ -25,20 +26,28 @@ export default function HomePage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const hero = russiaTop?.[0] ?? globalTop?.[0];
-  const isHeroPlaying = usePlayer((s) => Boolean(s.playing && s.index >= 0 && hero && s.queue[s.index]?.id === hero.id));
+  const isHeroPlaying = usePlayer((s) =>
+    Boolean(s.playing && s.index >= 0 && hero && s.queue[s.index]?.id === hero.id)
+  );
   const currentPlayingId = usePlayer((s) => (s.index >= 0 ? s.queue[s.index]?.id : undefined));
   const playing = usePlayer((s) => s.playing);
 
   useEffect(() => {
     let alive = true;
-    setError(false);
-    fetch('/api/trending?limit=16')
+
+    const reload = () => {
+      setError(false);
+      setReloadKey((key) => key + 1);
+    };
+    window.addEventListener('online', reload);
+    const ctrl = new AbortController();
+    fetch('/api/trending?limit=16', { signal: clientTimeout(8500, ctrl.signal) })
       .then((r) => r.json())
       .then((data) => {
         if (!alive) return;
         const ru: Track[] = data.russiaTop ?? data.tracks ?? [];
         const gl: Track[] = data.globalTop ?? [];
-        setRussiaTop(ru);
+        setRussiaTop(ru.length ? ru : gl);
         setGlobalTop(gl);
         setArtists(data.artists ?? []);
         setRadio(data.radio ?? []);
@@ -48,20 +57,24 @@ export default function HomePage() {
       .catch(() => alive && setError(true));
     return () => {
       alive = false;
+      ctrl.abort();
+      window.removeEventListener('online', reload);
     };
   }, [reloadKey]);
 
   return (
-    <div className="px-4">
+    <div className="home px-4">
       {/* Header */}
       <header
         className="sticky top-0 z-30 -mx-4 flex items-center justify-between bg-[#08080d]/85 px-4 pb-3 pt-4 backdrop-blur-xl"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)' }}
       >
-        <Link href="/" className="flex items-baseline gap-1 font-display text-lg font-black uppercase tracking-tight text-white">
-          Pulse<span className="text-accent">.</span>
+        <Link href="/" className="flex items-center gap-1.5 text-[24px] font-black tracking-tighter text-white">
+          <AudioLines className="text-accent" size={28} strokeWidth={3} />
+          Pulse
         </Link>
         <div className="flex items-center gap-2">
+          <TurboShield />
           <ThemePicker compact />
           <Link
             href="/library?tab=uploads"
@@ -69,37 +82,36 @@ export default function HomePage() {
           >
             <Upload size={13} className="text-accent" /> Свои MP3
           </Link>
-          <Link
-            href="/install"
-            aria-label="Установить приложение"
-            className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-white/70 transition-colors hover:text-white"
-          >
-            <Download size={16} />
-          </Link>
         </div>
       </header>
-
-      {/* Greeting */}
-      <motion.section initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="pt-3">
-        <h1 className="font-display text-[25px] font-bold leading-tight tracking-tight text-white">{greeting()}</h1>
-        <p className="mt-1.5 flex items-center gap-1.5 text-[13px] font-medium text-white/45">
-          <Sparkles size={13} className="text-accent" />
-          Оригинальные исполнители · мировые чарты · радио 24/7
-        </p>
-      </motion.section>
-
-      {/* Install banner */}
-      <div className="pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-4">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Слушать</h1>
         <InstallBanner />
       </div>
-
       {error ? (
         <div className="mt-10 flex flex-col items-center gap-4 rounded-3xl border border-white/10 bg-white/[0.03] p-8 text-center">
           <Radio size={28} className="text-white/30" />
-          <p className="text-sm text-white/50">Каталог временно недоступен. Проверь интернет и попробуй ещё раз.</p>
+          <p className="text-sm text-white/50">
+            Каталог временно недоступен. Попробуй ещё раз или открой сохранённую музыку.
+          </p>
+          <Link
+            className="text-accent"
+            href="/library?tab=downloads"
+            onClick={(e) => {
+              if (!navigator.onLine) {
+                e.preventDefault();
+                location.assign(e.currentTarget.href);
+              }
+            }}
+          >
+            Скачанные треки
+          </Link>
           <button
             type="button"
-            onClick={() => setReloadKey((k) => k + 1)}
+            onClick={() => {
+              setError(false);
+              setReloadKey((k) => k + 1);
+            }}
             className="flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-bold text-black transition-transform active:scale-95"
           >
             <RefreshCw size={15} /> Обновить
@@ -109,7 +121,7 @@ export default function HomePage() {
 
       {/* Hero original hit */}
       {!error && (
-        <section className="pt-6">
+        <section className="pt-4">
           {hero ? (
             <motion.button
               type="button"
@@ -121,29 +133,36 @@ export default function HomePage() {
                   ? usePlayer.getState().togglePlay()
                   : usePlayer.getState().playTracks(russiaTop?.length ? russiaTop : [hero], 0)
               }
-              className="relative block w-full overflow-hidden rounded-[28px] text-left"
+              className="feature group relative isolate flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] p-5 text-left sm:p-9"
             >
-              <ArtImage track={hero} preferLarge className="aspect-[16/10] w-full" />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
-              <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-5">
-                <div className="min-w-0">
-                  <p className="mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-[10px] font-black uppercase tracking-widest text-black">
-                    <Flame size={11} /> Топ чарт · Оригинал
-                  </p>
-                  <p className="truncate text-lg font-bold leading-tight text-white">{hero.title}</p>
-                  <p className="mt-0.5 truncate text-sm text-white/65">{hero.artist}</p>
-                </div>
-                <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-accent text-black shadow-xl shadow-accent/25">
-                  {isHeroPlaying ? (
-                    <EqBars className="h-5 w-5 text-black" />
-                  ) : (
-                    <Play size={24} fill="currentColor" className="ml-1" />
-                  )}
+              <ArtImage
+                track={hero}
+                preferLarge
+                className="absolute inset-0 -z-20 h-full w-full scale-125 opacity-60 blur-3xl"
+              />
+              <div className="absolute inset-0 -z-10 bg-gradient-to-r from-black/60 to-transparent" />
+              <div className="min-w-0">
+                <p className="mb-4 flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[.18em] text-accent">
+                  <AudioLines size={16} />
+                  Хит дня
+                </p>
+                <span className="line-clamp-2 break-words text-[clamp(22px,5vw,48px)] font-extrabold leading-[1.05] tracking-tight">
+                  {hero.title}
+                </span>
+                <p className="mt-1.5 truncate text-sm text-white/75 sm:text-lg">{hero.artist}</p>
+                <span className="mt-5 inline-flex items-center gap-2 rounded-full bg-accent px-4 py-3 text-xs font-extrabold text-black">
+                  {isHeroPlaying ? <EqBars className="h-4 w-4" /> : <Play size={15} fill="currentColor" />}
+                  {isHeroPlaying ? 'Пауза' : 'Слушать'}
                 </span>
               </div>
+              <ArtImage
+                track={hero}
+                preferLarge
+                className="aspect-square w-[43%] max-w-[280px] shrink-0 rounded-[18px] shadow-2xl transition-transform duration-500 group-hover:scale-[1.025]"
+              />
             </motion.button>
           ) : (
-            <div className="aspect-[16/10] w-full animate-pulse rounded-[28px] bg-white/[0.05]" />
+            <div className="h-[230px] sm:h-[348px] w-full animate-pulse rounded-[28px] bg-white/[0.05]" />
           )}
         </section>
       )}
@@ -155,8 +174,11 @@ export default function HomePage() {
       {!error && (
         <section className="pt-7">
           <div className="mb-3 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Оригинальные артисты</h2>
-            <Link href="/search" className="flex items-center gap-0.5 text-xs font-semibold text-white/40 hover:text-accent">
+            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Артисты</h2>
+            <Link
+              href="/search"
+              className="flex items-center gap-0.5 text-xs font-semibold text-white/40 hover:text-accent"
+            >
               Поиск <ArrowUpRight size={13} />
             </Link>
           </div>
@@ -215,7 +237,7 @@ export default function HomePage() {
       {!error && (
         <section className="pt-7">
           <div className="mb-3 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Топ хитов в России</h2>
+            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Популярное</h2>
             <Link
               href="/search"
               className="flex items-center gap-0.5 text-xs font-semibold text-white/40 transition-colors hover:text-accent"
@@ -237,13 +259,13 @@ export default function HomePage() {
           <div className="mb-3 flex items-end justify-between">
             <div>
               <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Прямой эфир 24/7</h2>
-              <p className="text-xs text-white/45">Полные оригинальные хиты без остановки</p>
+              <p className="text-xs text-white/45">Радиостанции</p>
             </div>
             <Link href="/radio" className="flex items-center gap-0.5 text-xs font-semibold text-accent">
               Все станции <ArrowUpRight size={13} />
             </Link>
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
             {radio.slice(0, 4).map((st, idx) => {
               const active = currentPlayingId === st.id;
               return (
@@ -266,7 +288,9 @@ export default function HomePage() {
                     <span className="block truncate text-xs font-extrabold text-white">
                       {st.title.split('—')[0]?.trim()}
                     </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-white/45">{st.genre ?? 'LIVE 24/7'}</span>
+                    <span className="mt-0.5 block truncate text-[11px] text-white/45">
+                      {st.genre ?? 'LIVE 24/7'}
+                    </span>
                   </span>
                 </button>
               );
@@ -278,7 +302,7 @@ export default function HomePage() {
       {/* Official Genres */}
       <section className="pt-8">
         <h2 className="mb-3 font-display text-[17px] font-bold tracking-tight text-white">Жанры</h2>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
           {GENRES.slice(0, 8).map((g, i) => (
             <motion.div
               key={g.name}
@@ -304,7 +328,7 @@ export default function HomePage() {
       {!error && (
         <section className="pb-6 pt-8">
           <div className="mb-2 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Мировой чарт (Оригиналы)</h2>
+            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Мировой чарт</h2>
           </div>
           <div className="-mx-2">
             {globalTop
@@ -314,9 +338,7 @@ export default function HomePage() {
         </section>
       )}
 
-      <p className="pb-4 pt-2 text-center text-[11px] font-medium text-white/25">
-        Pulse · официальные релизы артистов, мировые чарты, радио 24/7 и личная фонотека
-      </p>
+      <p className="pb-4 pt-2 text-center text-[11px] font-medium text-white/25">Pulse Music</p>
     </div>
   );
 }

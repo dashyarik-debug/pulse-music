@@ -1,0 +1,7 @@
+*
+!streaming/
+!streaming/*.mjs
+!src/
+!src/lib/
+!src/lib/studio.ts
+!package.json

@@ -14,7 +14,7 @@ export function NowPlayingNotification() {
   const track = usePlayer((s) => (s.index >= 0 ? s.queue[s.index] : undefined));
   const playing = usePlayer((s) => s.playing);
   const liked = useLibrary((s) => (track ? !!s.likes[track.id] : false));
-  const askedRef = useRef(false);
+
   const lastKeyRef = useRef<string>('');
 
   // Handle action buttons coming back from the Service Worker
@@ -54,20 +54,6 @@ export function NowPlayingNotification() {
     }, 900);
     return () => clearTimeout(timer);
   }, []);
-
-  // Ask for notification permission as soon as playback starts (user gesture context)
-  useEffect(() => {
-    if (!playing || askedRef.current) return;
-    if (typeof Notification === 'undefined') return;
-    askedRef.current = true;
-    if (Notification.permission === 'default') {
-      Notification.requestPermission()
-        .then(() => {
-          lastKeyRef.current = '';
-        })
-        .catch(() => {});
-    }
-  }, [playing]);
 
   // Re-publish the notification when the app goes to background / is being closed,
   // so media controls stay available in the notification shade.

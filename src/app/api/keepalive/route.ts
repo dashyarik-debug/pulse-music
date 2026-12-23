@@ -1,25 +1,12 @@
-import { NextResponse } from 'next/server';
-
+import { renderBase } from '@/lib/audio-extractor';
 export const dynamic = 'force-dynamic';
-export const runtime = 'nodejs';
-
-/**
- * Keep-alive endpoint: called by the SW's internal timer and by the client
- * every 4 minutes. Prevents the sandbox from sleeping and returns current
- * SW version so clients can detect when a code update is available.
- */
+export const maxDuration = 75;
 export async function GET() {
-  return NextResponse.json(
-    {
-      ok: true,
-      ts: Date.now(),
-      swVersion: 'pulse-v12',
-    },
-    {
-      headers: {
-        'Cache-Control': 'no-store',
-        'X-SW-Version': 'pulse-v16',
-      },
-    }
+  const base = renderBase();
+  const headers = { 'Cache-Control': 'no-store' };
+  if (!base) return Response.json({ configured: false }, { headers });
+  const res = await fetch(base + '/health', { cache: 'no-store', signal: AbortSignal.timeout(65000) }).catch(
+    () => null
   );
+  return Response.json({ configured: true, ready: !!res?.ok }, { headers, status: res?.ok ? 200 : 503 });
 }

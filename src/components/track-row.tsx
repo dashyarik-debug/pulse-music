@@ -55,7 +55,7 @@ export function TrackRow({
       tabIndex={0}
       onClick={handlePlay}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (e.target===e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           handlePlay();
         }

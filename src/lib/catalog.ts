@@ -1,72 +1,21 @@
 import 'server-only';
-import { desc, eq, ilike, or } from 'drizzle-orm';
+import { desc, eq, ilike, or, inArray, notInArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { trackResolutions, uploadedTracks } from '@/db/schema';
 import { FEATURED_ARTIST_IDS } from './genres';
-import { AUDIUS_HOSTS, searchAudiusTracks } from './audius';
+import { searchAudiusTracks } from './audius';
 import { extractYoutubeVideoId } from './ss-youtube';
-import { detectVersion, requestedAlternate } from './version-label';
-
-/** Basic Cyrillic ↔ Latin transliteration for artist name matching (Кино→kino, Баста→basta). */
-function transliterate(s: string): string {
-  const map: Record<string, string> = {
-    а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'yo',ж:'zh',з:'z',и:'i',й:'y',к:'k',л:'l',м:'m',
-    н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',х:'kh',ц:'ts',ч:'ch',ш:'sh',щ:'shch',
-    ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya',
-  };
-  return s.split('').map((c) => map[c] ?? c).join('');
-}
+import { isAlternate, fitsDuration, stripEditionSuffix, studioScore } from './studio';
 import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Track } from './types';
 
 // ———————————————————————— Anti-Cover & Original-Studio-First Engine ————————————————————————
 
-const COVER_PATTERNS = [
-  /\bcover\b/i,
-  /\bcovers\b/i,
-  /кавер/i,
-  /\btribute\b/i,
-  /трибьют/i,
-  /\bkaraoke\b/i,
-  /караоке/i,
-  /\b8[- ]?bit\b/i,
-  /\blullaby\b/i,
-  /originally performed by/i,
-  /made famous by/i,
-  /in the style of/i,
-  /\bmashup\b/i,
-  /мэшап/i,
-  /\bbootleg\b/i,
-  /\bnightcore\b/i,
-];
-
-const REMIX_OR_ALT_PATTERNS = [
-  /\bremix\b/i,
-  /ремикс/i,
-  /\bsped up\b/i,
-  /\bslowed\b/i,
-  /\blive at\b/i,
-  /\b\(live\)\b/i,
-  /\binstrumental\b/i,
-  /минусовка/i,
-];
-
-export function queryWantsCoversOrAlts(query: string): { wantsCover: boolean; wantsAlt: boolean } {
-  const q = query.toLowerCase();
-  const wantsCover = /cover|кавер|tribute|трибьют|karaoke|караоке|mashup|мэшап/.test(q);
-  const wantsAlt = /remix|ремикс|slowed|sped up|live|instrumental|минус/.test(q);
-  return { wantsCover, wantsAlt };
+export function isCoverOrBootleg(t: Pick<Track, 'title' | 'artist' | 'album'>) {
+  return isAlternate(t.title, t.album, t.artist);
 }
-
-export function isCoverOrBootleg(track: Pick<Track, 'title' | 'artist' | 'album'>): boolean {
-  const hay = `${track.title} || ${track.artist} || ${track.album ?? ''}`;
-  return COVER_PATTERNS.some((re) => re.test(hay));
+function studioTrack(t: Track) {
+  return !isCoverOrBootleg(t) && ((t.source === 'upload' && !t.duration) || fitsDuration(t.duration, 0));
 }
-
-function isRemixOrAlt(track: Pick<Track, 'title' | 'album'>): boolean {
-  const hay = `${track.title} || ${track.album ?? ''}`;
-  return REMIX_OR_ALT_PATTERNS.some((re) => re.test(hay));
-}
-
 function norm(s: string): string {
   return s
     .toLowerCase()
@@ -82,14 +31,9 @@ export function filterAndRankOriginals(
 ): Track[] {
   const query = opts.query ?? '';
   const originalsOnly = opts.originalsOnly ?? true;
-  const { wantsCover, wantsAlt } = queryWantsCoversOrAlts(query);
-
-  const filtered = tracks.filter((t) => {
-    // Reject truncated <45s entries so catalog never lists 30s snippets as songs
-    if (!t.isLive && t.duration > 0 && t.duration < 45) return false;
-    if (originalsOnly && !wantsCover && isCoverOrBootleg(t)) return false;
-    return true;
-  });
+  const filtered = tracks.filter(
+    (t) => studioTrack(t) && (!originalsOnly || t.source !== 'upload' || Boolean(t.duration))
+  );
 
   if (!query.trim()) return dedupeTracks(filtered);
 
@@ -114,8 +58,7 @@ export function filterAndRankOriginals(
       if (full.includes(tok)) score += 4;
     }
 
-    if (!wantsCover && isCoverOrBootleg(t)) score -= 120;
-    if (!wantsAlt && isRemixOrAlt(t)) score -= 32;
+    if (isCoverOrBootleg(t)) score -= 120;
 
     score -= idx * 0.4;
     return { t, score };
@@ -129,7 +72,7 @@ function dedupeTracks(tracks: Track[]): Track[] {
   const seen = new Set<string>();
   const out: Track[] = [];
   for (const t of tracks) {
-    const key = t.isrc ? `isrc:${t.isrc}` : `${norm(t.artist)}::${norm(t.title)}`;
+    const key = `${norm(t.artist)}::${norm(t.title)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(t);
@@ -147,7 +90,6 @@ type DeezerTrack = {
   rank?: number;
   isrc?: string;
   explicit_lyrics?: boolean;
-  preview?: string; // official 30-second MP3 preview URL
   artist?: { id?: number; name?: string; picture_medium?: string; picture_xl?: string };
   album?: { id?: number; title?: string; cover_medium?: string; cover_big?: string; cover_xl?: string };
 };
@@ -196,7 +138,6 @@ export function mapDeezerTrack(
     explicit: t.explicit_lyrics,
     source: 'deezer',
     isFullAudio: false,
-    previewUrl: t.preview ?? undefined,
   };
 }
 
@@ -204,7 +145,7 @@ async function deezerFetch<T>(path: string, revalidate = 300): Promise<T> {
   const res = await fetch(`https://api.deezer.com${path}`, {
     next: { revalidate },
     headers: { Accept: 'application/json', 'Accept-Language': 'ru,en;q=0.9' },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(4300),
   });
   if (!res.ok) throw new Error(`Deezer HTTP ${res.status}`);
   return (await res.json()) as T;
@@ -214,6 +155,10 @@ async function deezerFetch<T>(path: string, revalidate = 300): Promise<T> {
 
 type ItunesTrack = {
   trackId: number;
+  collectionId?: number;
+  wrapperType?: string;
+  trackCount?: number;
+  releaseDate?: string;
   trackName?: string;
   artistName?: string;
   collectionName?: string;
@@ -221,7 +166,6 @@ type ItunesTrack = {
   trackTimeMillis?: number;
   primaryGenreName?: string;
   trackExplicitness?: string;
-  previewUrl?: string; // official 30-second preview URL
 };
 
 function mapItunesTrack(t: ItunesTrack): Track {
@@ -232,6 +176,7 @@ function mapItunesTrack(t: ItunesTrack): Track {
     title: t.trackName ?? 'Без названия',
     artist: t.artistName ?? 'Неизвестный артист',
     album: t.collectionName,
+    albumId: t.collectionId ? `it_${t.collectionId}` : undefined,
     artwork: art480,
     artworkLarge: art1000 ?? art480,
     duration: Math.round((t.trackTimeMillis ?? 0) / 1000),
@@ -239,7 +184,6 @@ function mapItunesTrack(t: ItunesTrack): Track {
     explicit: t.trackExplicitness === 'explicit',
     source: 'itunes',
     isFullAudio: false,
-    previewUrl: t.previewUrl ?? undefined,
   };
 }
 
@@ -247,13 +191,13 @@ export async function searchItunesTracks(query: string, limit = 15): Promise<Tra
   try {
     const params = new URLSearchParams({
       term: query,
-      country: 'ru',
+      country: /[а-яё]/i.test(query) ? 'ru' : 'us',
       entity: 'song',
       limit: String(limit),
     });
     const res = await fetch(`https://itunes.apple.com/search?${params.toString()}`, {
       next: { revalidate: 300 },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { results?: ItunesTrack[] };
@@ -281,6 +225,7 @@ export function mapUploadedRow(row: typeof uploadedTracks.$inferSelect): Track {
 
 export async function listUploadedTracks(limit = 50): Promise<Track[]> {
   try {
+    if (!process.env.DATABASE_URL) return [];
     const rows = await db.select().from(uploadedTracks).orderBy(desc(uploadedTracks.createdAt)).limit(limit);
     return rows.map(mapUploadedRow);
   } catch {
@@ -290,6 +235,7 @@ export async function listUploadedTracks(limit = 50): Promise<Track[]> {
 
 export async function searchUploadedTracks(query: string, limit = 15): Promise<Track[]> {
   try {
+    if (!process.env.DATABASE_URL) return [];
     const pattern = `%${query}%`;
     const rows = await db
       .select()
@@ -306,12 +252,21 @@ export async function searchUploadedTracks(query: string, limit = 15): Promise<T
 async function attachSavedResolutions(tracks: Track[]): Promise<Track[]> {
   if (!tracks.length) return tracks;
   try {
-    const rows = await db.select().from(trackResolutions);
+    if (!process.env.DATABASE_URL) return tracks;
+    const rows = await db
+      .select()
+      .from(trackResolutions)
+      .where(
+        inArray(
+          trackResolutions.trackId,
+          tracks.map((t) => t.id)
+        )
+      );
     if (!rows.length) return tracks;
     const map = new Map(rows.map((r) => [r.trackId, r]));
     return tracks.map((t) => {
       const hit = map.get(t.id);
-      if (!hit) return t;
+      if (!hit || !validResolution(hit)) return t;
       const cands = Array.isArray(hit.youtubeCandidates) ? hit.youtubeCandidates : undefined;
       return {
         ...t,
@@ -337,11 +292,14 @@ export async function getRussiaTopTracks(limit = 18): Promise<Track[]> {
   } catch {
     /* fallback below */
   }
-  return getGlobalTopTracks(limit);
+  return [];
 }
 
 export async function getGlobalTopTracks(limit = 18): Promise<Track[]> {
-  const data = await deezerFetch<{ data?: DeezerTrack[] }>(`/chart/0/tracks?limit=${Math.min(limit + 10, 50)}`, 600);
+  const data = await deezerFetch<{ data?: DeezerTrack[] }>(
+    `/chart/0/tracks?limit=${Math.min(limit + 10, 50)}`,
+    600
+  );
   const raw = (data.data ?? []).map((t) => mapDeezerTrack(t));
   return attachSavedResolutions(filterAndRankOriginals(raw, { originalsOnly: true }).slice(0, limit));
 }
@@ -396,7 +354,7 @@ export async function getArtistDetail(prefixedId: string): Promise<ArtistDetail 
     };
 
     const topTracks = await attachSavedResolutions(
-      dedupeTracks(
+      filterAndRankOriginals(
         (topRaw.data ?? []).map((t) => mapDeezerTrack(t, undefined, { id: artistRaw.id, name: artistRaw.name }))
       )
     );
@@ -404,8 +362,8 @@ export async function getArtistDetail(prefixedId: string): Promise<ArtistDetail 
     const seenTitles = new Set<string>();
     const albums: AlbumSummary[] = [];
     for (const al of albumsRaw.data ?? []) {
-      const k = norm(al.title);
-      if (seenTitles.has(k)) continue;
+      const k = norm(al.title) + (al.title.endsWith('+') ? '+' : '');
+      if (isAlternate(al.title) || seenTitles.has(k)) continue;
       seenTitles.add(k);
       albums.push({
         id: `dz_${al.id}`,
@@ -425,7 +383,46 @@ export async function getArtistDetail(prefixedId: string): Promise<ArtistDetail 
   }
 }
 
+function appleAlbum(row: ItunesTrack): AlbumSummary {
+  return {
+    id: 'it_' + row.collectionId,
+    title: row.collectionName || 'Альбом',
+    artist: row.artistName || 'Артист',
+    cover: row.artworkUrl100?.replace('100x100bb', '400x400bb'),
+    coverLarge: row.artworkUrl100?.replace('100x100bb', '1000x1000bb'),
+    releaseDate: row.releaseDate,
+    trackCount: row.trackCount,
+  };
+}
+async function appleCatalog(path: string) {
+  const res = await fetch('https://itunes.apple.com/' + path, {
+    next: { revalidate: 600 },
+    signal: AbortSignal.timeout(4200),
+  });
+  if (!res.ok) return [];
+  return ((await res.json()) as { results?: ItunesTrack[] }).results || [];
+}
+async function searchAlbums(q: string) {
+  const rows = await appleCatalog(
+    'search?' + new URLSearchParams({ term: q, entity: 'album', limit: '12', country: 'us' })
+  );
+  return rows
+    .filter((r) => r.collectionId && r.collectionName && !isAlternate(r.collectionName, r.artistName))
+    .map(appleAlbum);
+}
 export async function getAlbumDetail(prefixedId: string): Promise<AlbumDetail | null> {
+  if (/^it_\d+$/.test(prefixedId)) {
+    const rows = await appleCatalog(
+      'lookup?id=' + prefixedId.slice(3) + '&entity=song&country=us&limit=200'
+    ).catch(() => []);
+    const album = rows.find((row) => row.wrapperType === 'collection');
+    if (!album) return null;
+    const songs = rows
+      .filter((row) => row.trackId && row.wrapperType === 'track')
+      .map(mapItunesTrack)
+      .filter(studioTrack);
+    return { album: appleAlbum(album), tracks: await attachSavedResolutions(songs) };
+  }
   const rawId = prefixedId.replace(/^dz_/, '');
   if (!/^\d+$/.test(rawId)) return null;
   try {
@@ -453,7 +450,7 @@ export async function getAlbumDetail(prefixedId: string): Promise<AlbumDetail | 
       )
     );
 
-    return { album, tracks };
+    return { album, tracks: tracks.filter(studioTrack) };
   } catch {
     return null;
   }
@@ -468,18 +465,24 @@ export async function searchUnifiedCatalog(
   albums: AlbumSummary[];
   indieTracks: Track[];
 }> {
-  const q = query.trim();
+  const q = query
+    .replace(/\s+[–—-]\s+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
   if (!q) return { tracks: [], artists: [], albums: [], indieTracks: [] };
   const originalsOnly = opts.originalsOnly ?? true;
 
-  const [uploadedRes, dzTracksRes, itTracksRes, dzArtistsRes, dzAlbumsRes, audiusRes] = await Promise.allSettled([
-    searchUploadedTracks(q, 10),
-    deezerFetch<{ data?: DeezerTrack[] }>(`/search?q=${encodeURIComponent(q)}&limit=25`, 180),
-    searchItunesTracks(q, 15),
-    deezerFetch<{ data?: DeezerArtist[] }>(`/search/artist?q=${encodeURIComponent(q)}&limit=8`, 300),
-    deezerFetch<{ data?: DeezerAlbum[] }>(`/search/album?q=${encodeURIComponent(q)}&limit=8`, 300),
-    opts.includeIndie !== false ? searchAudiusTracks(q, 15) : Promise.resolve([]),
-  ]);
+  const [uploadedRes, dzTracksRes, itTracksRes, dzArtistsRes, dzAlbumsRes, audiusRes, appleRes] =
+    await Promise.allSettled([
+      searchUploadedTracks(q, 10),
+      deezerFetch<{ data?: DeezerTrack[] }>(`/search?q=${encodeURIComponent(q)}&limit=25`, 180),
+      searchItunesTracks(q, 15),
+      deezerFetch<{ data?: DeezerArtist[] }>(`/search/artist?q=${encodeURIComponent(q)}&limit=8`, 300),
+      deezerFetch<{ data?: DeezerAlbum[] }>(`/search/album?q=${encodeURIComponent(q)}&limit=8`, 300),
+      opts.includeIndie !== false ? within(searchAudiusTracks(q, 15), 2800, []) : Promise.resolve([]),
+      searchAlbums(q),
+    ]);
 
   const uploaded = uploadedRes.status === 'fulfilled' ? uploadedRes.value : [];
   const dzTracks =
@@ -510,11 +513,7 @@ export async function searchUnifiedCatalog(
   const albums: AlbumSummary[] =
     dzAlbumsRes.status === 'fulfilled'
       ? (dzAlbumsRes.value.data ?? [])
-          .filter(
-            (al) =>
-              !originalsOnly ||
-              !/cover|tribute|karaoke|lullaby|8-bit|трибьют|кавер/i.test(`${al.title} ${al.artist?.name ?? ''}`)
-          )
+          .filter((al) => !originalsOnly || !isAlternate(al.title, al.artist?.name))
           .slice(0, 8)
           .map((al) => ({
             id: `dz_${al.id}`,
@@ -528,6 +527,20 @@ export async function searchUnifiedCatalog(
           }))
       : [];
 
+  const albumKey = (artist: string, title: string) =>
+    norm(artist + ' ' + title) + (title.endsWith('+') ? '+' : '');
+  const known = new Set(albums.map((a) => albumKey(a.artist, a.title)));
+  if (appleRes.status === 'fulfilled')
+    for (const album of appleRes.value) {
+      const key = albumKey(album.artist, album.title);
+      if (!known.has(key)) albums.push(album);
+      known.add(key);
+    }
+  const rank = (a: AlbumSummary) =>
+    Number(norm(a.artist + ' ' + a.title) === norm(q)) * 2 +
+    Number(norm(a.title) === norm(q)) -
+    Number(a.title.endsWith('+') && !q.endsWith('+')) * 0.2;
+  albums.sort((a, b) => rank(b) - rank(a));
   const rawIndie = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
   const indieTracks = filterAndRankOriginals(rawIndie, { query: q, originalsOnly }).slice(0, 15);
 
@@ -552,52 +565,6 @@ function parseDurationString(s?: string): number {
   return 0;
 }
 
-const YT_HARD_BAD =
-  /\b(cover|кавер|перепев\w*|karaoke|караоке|tribute|трибьют|reaction|реакция|урок|разбор|tutorial|lesson|8[- ]?bit|nightcore|teaser|snippet|preview|отрывок|shorts|минус|минусовка|instrumental|ai\s+(?:cover|version)|midi|parody|пародия)\b/i;
-
-/**
- * Live / acoustic / remixed / re-recorded renditions.
- * NOTE: standalone "(Live)", "[Live]", "- Live" must be caught too — otherwise an official
- * VEVO live performance can outrank the real studio recording.
- */
-const YT_ALT_VERSION = new RegExp(
-  [
-    '[\\(\\[]\\s*live\\b',
-    '[-–—]\\s*live\\b',
-    '\\blive\\s+(?:at|in|from|on|version|performance|session|show|concert|acoustic)\\b',
-    '\\b(?:концерт\\w*|лайв|вживую)\\b',
-    '\\b(?:acoustic|акустик\\w*|unplugged|stripped|piano\\s+version|orchestral|symphonic)\\b',
-    '\\b(?:remix|ремикс|rework|remake|flip|bootleg|mashup|мэшап)\\b',
-    '\\b(?:sped\\s*up|speed\\s*up|slowed|reverb|8d|16d|bass\\s*boosted|nightcore)\\b',
-    '\\b(?:re-?record\\w*|перезапис\\w*|rerecorded)\\b',
-    "\\b(?:taylor's\\s+version|demo|rough\\s+mix|alternate\\s+(?:take|version)|radio\\s+edit)\\b",
-    '\\b(?:tour|festival|sessions?)\\b',
-    '\\b(?:3d|8d|9d)\\s*audio\\b',
-    '\\buse\\s+headphones?\\b',
-    '\\b(?:surround|spatial|reverb\\s*mix)\\b',
-  ].join('|'),
-  'i'
-);
-
-/** Studio-audio indicators (auto-generated Topic "Art Tracks" are always the official master). */
-const YT_STUDIO_HINT = /official\s+(?:audio|lyric)|\baudio\b|официальное\s+аудио|art\s*track/i;
-
-/**
- * Removes edition/remaster/feature suffixes from a catalog title so search matching works.
- * "Would? (2022 Remaster)" -> "Would?"   |   "Numb (feat. Jay-Z)" -> "Numb"
- */
-export function stripEditionSuffix(title: string): string {
-  const cleaned = title
-    .replace(
-      /\s*[\(\[][^)\]]*\b(?:feat\.?|ft\.?|with|prod\.?|remaster(?:ed)?|ремастер\w*|reissue|anniversary|deluxe|edition|bonus|version\s+originale|explicit|clean|mono|stereo|single\s+version|album\s+version)\b[^)\]]*[\)\]]/gi,
-      ''
-    )
-    .replace(/\s*[-–—]\s*\d{0,4}\s*remaster(?:ed)?\b.*$/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return cleaned || title;
-}
-
 type YTVideoRenderer = {
   videoId?: string;
   title?: { runs?: Array<{ text?: string }> };
@@ -607,9 +574,9 @@ type YTVideoRenderer = {
 
 /**
  * Searches YouTube for the exact full-length original studio song, matching track title words
- * and exact studio duration (rejecting <55s shorts/previews, covers, karaoke, and mismatched songs).
+ * and exact studio duration (rejecting ≤35s shorts/previews, covers, karaoke, and mismatched songs).
  */
-export type YoutubeCandidate = { videoId: string; videoTitle: string; channel: string; score: number; duration?: number };
+export type YoutubeCandidate = { videoId: string; videoTitle: string; channel: string; score: number };
 
 async function searchYoutubeFullTrackCandidates(params: {
   artist: string;
@@ -621,14 +588,6 @@ async function searchYoutubeFullTrackCandidates(params: {
   // Strip edition/remaster/feature suffixes ANYWHERE in the brackets, e.g. "Would? (2022 Remaster)".
   const cleanTitle = stripEditionSuffix(title);
   const primaryArtist = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
-
-  const titleWords = norm(cleanTitle)
-    .split(' ')
-    .filter((w) => w.length >= 2);
-  const primaryArtistNorm = norm(primaryArtist);
-  const reqText = `${artist} ${title}`;
-  const wantBad = YT_HARD_BAD.test(reqText);
-  const wantAlt = YT_ALT_VERSION.test(reqText);
 
   // Independent formulations reach Topic/VEVO/official-audio entries that one query may miss.
   const queries = Array.from(
@@ -662,78 +621,8 @@ async function searchYoutubeFullTrackCandidates(params: {
     const vchan = (v.ownerText?.runs ?? []).map((r) => r.text ?? '').join('');
     const vdur = parseDurationString(v.lengthText?.simpleText);
 
-    if (vdur <= 0) return;
-    const minAllowed = duration > 60 ? Math.max(55, Math.floor(duration * 0.65)) : 55;
-    if (vdur < minAllowed) return;
-    if (duration > 0 && vdur > Math.max(duration * 2.3, duration + 180)) return;
-
-    const hay = `${vtitle} ${vchan}`;
-    if (!wantBad && YT_HARD_BAD.test(hay)) return;
-
-    const vtitleNorm = norm(vtitle);
-    if (titleWords.length > 0) {
-      const matchedWords = titleWords.filter((w) => vtitleNorm.includes(w)).length;
-      const minRequired = titleWords.length <= 2 ? titleWords.length : Math.ceil(titleWords.length * 0.5);
-      if (matchedWords < minRequired) return;
-    }
-
-    let score = 12 - queryIndex * 2;
-
-    // Live / acoustic / remix renditions must NEVER outrank the studio master.
-    const isAltVersion = YT_ALT_VERSION.test(hay);
-    if (isAltVersion && !wantAlt) score -= 260;
-
-    if (duration > 0) {
-      const diff = Math.abs(vdur - duration);
-      if (diff <= 3) score += 85;
-      else if (diff <= 8) score += 60;
-      else if (diff <= 15) score += 32;
-      else if (diff <= 30) score -= 20;
-      else score -= Math.min(diff * 2, 150);
-    }
-
-    const vchanNorm = norm(vchan);
-    const isTopic = /\s-\s*topic$/i.test(vchan.trim());
-    const isVevo = /vevo$/i.test(vchan.trim());
-    const artistOwnsChannel = Boolean(primaryArtistNorm) && vchanNorm.includes(primaryArtistNorm);
-
-    // Auto-generated "Art Tracks" carry the bare song title with no artist prefix/suffix
-    // and always contain the exact licensed studio master.
-    const isArtTrack = vtitleNorm === norm(cleanTitle);
-
-    // CRITICAL: the artist name MUST appear somewhere in the video title or channel name.
-    // Without this, "Хаски - Живая вода" picks Наутилус's identically-named track.
-    const hayNorm = `${vtitleNorm} ${vchanNorm}`;
-    // Support transliteration (Кино→Kino, Баста→Basta) so Topic channels still match.
-    const artistTranslit = transliterate(primaryArtistNorm);
-    const artistFoundInHay = Boolean(
-      primaryArtistNorm &&
-        primaryArtistNorm.length >= 2 &&
-        (hayNorm.includes(primaryArtistNorm) ||
-          hayNorm.includes(artistTranslit) ||
-          transliterate(hayNorm).includes(artistTranslit) ||
-          primaryArtistNorm
-            .split(' ')
-            .filter((w) => w.length >= 3)
-            .every((w) => hayNorm.includes(w) || hayNorm.includes(transliterate(w))))
-    );
-    if (!artistFoundInHay && primaryArtistNorm.length >= 3) {
-      score -= 400; // Wrong artist entirely — must never win
-    }
-
-    if (isTopic || isArtTrack) score += 95;
-    else if (isVevo) score += 40;
-    if (artistOwnsChannel) score += 34;
-    if (!isTopic && !isArtTrack && !isVevo && !artistOwnsChannel) score -= 45;
-    if (primaryArtistNorm && vtitleNorm.includes(primaryArtistNorm)) score += 16;
-    if (YT_STUDIO_HINT.test(vtitle)) score += 32;
-    if (/official\s+(?:music\s+)?video/i.test(vtitle)) score += 10;
-    if (vtitleNorm.includes(norm(cleanTitle))) score += 30;
-
-    // Penalise noisy titles with many extra words (usually fan edits / compilations).
-    const extraWords = vtitleNorm.split(' ').filter((w) => w.length > 2 && !titleWords.includes(w)).length;
-    if (extraWords > 6) score -= (extraWords - 6) * 8;
-
+    const score = studioScore({ artist, title, duration }, vtitle, vchan, vdur) - queryIndex;
+    if (score < 0) return;
     const prev = scored.get(v.videoId);
     if (!prev || score > prev.score) {
       scored.set(v.videoId, { videoId: v.videoId, videoTitle: vtitle, channel: vchan, score });
@@ -760,8 +649,8 @@ async function searchYoutubeFullTrackCandidates(params: {
           },
           query,
         }),
-        ...(fresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }),
-        signal: AbortSignal.timeout(7500),
+        ...(fresh ? { cache: 'no-store' as const } : { next: { revalidate: 3600 } }),
+        signal: AbortSignal.timeout(5200),
       });
       if (!res.ok) return;
       const data = (await res.json()) as YTSearchResponse;
@@ -776,101 +665,76 @@ async function searchYoutubeFullTrackCandidates(params: {
   );
   void results;
 
+  // Use the existing Data API key only if the primary lookup found no match.
+  // Search snippets have no duration, so validate the video details before ranking.
+  const key = process.env.YOUTUBE_API_KEY;
+  if (!scored.size && key) {
+    const dataApi = async (endpoint: string, query: Record<string, string>) => {
+      const url = new URL('https://www.googleapis.com/youtube/v3/' + endpoint);
+      url.search = new URLSearchParams(query).toString();
+      const res = await fetch(url, {
+        headers: { 'X-Goog-Api-Key': key },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) throw new Error('YouTube lookup unavailable');
+      return res.json();
+    };
+    try {
+      const search: { items?: { id?: { videoId?: string } }[] } = await dataApi('search', {
+        q: queries[0], type: 'video', part: 'id', maxResults: '10', videoCategoryId: '10', videoEmbeddable: 'true',
+      });
+      const ids = (search.items ?? []).map((item) => item.id?.videoId).filter(Boolean);
+      if (ids.length) {
+        const details: { items?: Array<{
+          id: string;
+          snippet: { title: string; channelTitle: string; liveBroadcastContent?: string };
+          contentDetails: { duration: string };
+        }> } = await dataApi('videos', { part: 'snippet,contentDetails', id: ids.join(',') });
+        for (const item of details.items ?? []) {
+          const time = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(item.contentDetails.duration);
+          if (!time || item.snippet.liveBroadcastContent !== 'none') continue;
+          scoreVideo({
+            videoId: item.id,
+            title: { runs: [{ text: item.snippet.title }] },
+            ownerText: { runs: [{ text: item.snippet.channelTitle }] },
+            lengthText: { simpleText: time.slice(1).map((part) => part || '0').join(':') },
+          }, 0);
+        }
+      }
+    } catch {
+      // Missing quota or a failed external request must not block native playback.
+    }
+  }
+
   return Array.from(scored.values())
     .sort((a, b) => b.score - a.score)
     .slice(0, 12);
 }
 
-/**
- * Checks Internet Archive's official public API for a verified FULL-LENGTH studio MP3/M4A
- * (strictly rejecting live bootlegs, concerts, covers, samples, previews, and duration mismatches).
- */
-async function findVerifiedArchiveStudioMp3(params: {
-  artist: string;
-  title: string;
-  duration?: number;
-}): Promise<string | null> {
-  const { artist, title, duration = 0 } = params;
-  const primaryArtist = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
-  const cleanTitle =
-    title.replace(/\s*[\(\[](?:feat\.?|ft\.?|with|remaster|deluxe)[^\)\]]*[\)\]]/gi, '').trim() || title;
-
-  const tNorm = norm(cleanTitle);
-  const aNorm = norm(primaryArtist);
-  if (!tNorm || !aNorm) return null;
-
-  const q = `mediatype:(audio) AND -access-restricted-item:(true) AND ("${cleanTitle}") AND ("${primaryArtist}")`;
-  const searchParams = new URLSearchParams({
-    q,
-    'sort[]': 'downloads desc',
-    rows: '4',
-    output: 'json',
-  });
-  searchParams.append('fl[]', 'identifier');
-  searchParams.append('fl[]', 'title');
-  searchParams.append('fl[]', 'creator');
-
+export async function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const res = await fetch(`https://archive.org/advancedsearch.php?${searchParams.toString()}`, {
-      next: { revalidate: 86400 },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      response?: { docs?: Array<{ identifier?: string; title?: string; creator?: string | string[] }> };
-    };
-    const docs = data.response?.docs ?? [];
-    const rejectRe =
-      /\b(cover|кавер|karaoke|караоке|аудиокнига|audiobook|midi|tribute|трибьют|live|concert|bootleg|sample|preview|mix|yearmix|instrumental|минусовка|acapella|remake)\b|\d{4}-\d{2}-\d{2}/i;
-
-    for (const doc of docs) {
-      const ident = doc.identifier;
-      if (!ident) continue;
-      const creatorStr = Array.isArray(doc.creator) ? doc.creator.join(' ') : (doc.creator ?? '');
-      const docMetaRaw = `${ident} ${doc.title ?? ''} ${creatorStr}`;
-      if (rejectRe.test(docMetaRaw)) continue;
-      const docMetaNorm = norm(docMetaRaw);
-      if (!docMetaNorm.includes(aNorm)) continue;
-
-      const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ident)}/files`, {
-        next: { revalidate: 86400 },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!filesRes.ok) continue;
-      const filesJson = (await filesRes.json()) as {
-        result?: Array<{ name?: string; title?: string; length?: string }>;
-      };
-      for (const f of filesJson.result ?? []) {
-        const fname = f.name ?? '';
-        if (!/\.(mp3|m4a)$/i.test(fname)) continue;
-        const fRaw = `${fname} ${f.title ?? ''}`;
-        if (rejectRe.test(fRaw)) continue;
-        if (!norm(fRaw).includes(tNorm)) continue;
-
-        const flen = parseFloat(f.length ?? '0');
-        if (!Number.isFinite(flen) || flen < 60) continue;
-        if (duration > 45 && Math.abs(flen - duration) > 12) continue;
-
-        const encodedPath = fname
-          .split('/')
-          .map((seg) => encodeURIComponent(seg))
-          .join('/');
-        return `https://archive.org/download/${encodeURIComponent(ident)}/${encodedPath}`;
-      }
-    }
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
   } catch {
-    return null;
+    return fallback;
+  } finally {
+    clearTimeout(timer);
   }
-  return null;
 }
-
-/**
- * Resolves a FULL-LENGTH playback source for any catalog track (NEVER a 30-second preview):
- * - Checks PostgreSQL cache / user-linked audio
- * - Checks uploaded tracks in PostgreSQL
- * - Resolves ranked full-length YouTube candidates (exact studio duration + official audio)
- *   AND checks verified full-length studio MP3 on Internet Archive in parallel.
- */
+function validResolution(row: typeof trackResolutions.$inferSelect) {
+  return (
+    row.source === 'user' ||
+    row.source === 'user_upload' ||
+    (row.source === 'studio_v2' && !row.versionLabel && row.updatedAt.getTime() > Date.now() - 86400000)
+  );
+}
 export async function resolveOfficialFullTrack(params: {
   trackId: string;
   artist: string;
@@ -888,30 +752,17 @@ export async function resolveOfficialFullTrack(params: {
 }> {
   const { trackId, artist, title, duration = 0, forceRefresh = false } = params;
 
-  // Helper: push YouTube video ID into candidates list (avoid duplicates)
-  const pushVid = (vid?: string | null) => {
-    if (!vid || candidates.includes(vid)) return;
-    candidates.push(vid);
-  };
-
-  // Any automatic resolution created BEFORE this point is considered stale and will be rebuilt.
-  // This is what fixes Vercel installations that still use old wrong mappings from Supabase.
-  const AUTO_RESOLUTION_EPOCH = new Date('2026-11-27T22:40:00.000Z');
-
   // 1. Check PostgreSQL cache / user-linked entry
   // User-provided direct URLs are always respected; auto-generated candidates can be force-refreshed.
   try {
-    const existing = await db
-      .select()
-      .from(trackResolutions)
-      .where(eq(trackResolutions.trackId, trackId))
-      .limit(1);
+    const existing = !process.env.DATABASE_URL
+      ? []
+      : await db.select().from(trackResolutions).where(eq(trackResolutions.trackId, trackId)).limit(1);
     const hit = existing[0];
     const userLinked = hit?.source === 'user' || hit?.source === 'user_upload';
-    const staleAuto = Boolean(hit && !userLinked && hit.updatedAt < AUTO_RESOLUTION_EPOCH);
     if (
       hit &&
-      !staleAuto &&
+      validResolution(hit) &&
       (!forceRefresh || userLinked) &&
       (hit.directAudioUrl || hit.youtubeId || (hit.youtubeCandidates && hit.youtubeCandidates.length > 0))
     ) {
@@ -933,470 +784,50 @@ export async function resolveOfficialFullTrack(params: {
     /* continue */
   }
 
-  // 2. Check if user uploaded this exact full track into PostgreSQL
-  try {
-    const upMatches = await searchUploadedTracks(title, 5);
-    const exactUp = upMatches.find(
-      (u) => norm(u.title) === norm(title) && (norm(u.artist).includes(norm(artist)) || norm(artist).includes(norm(u.artist)))
-    );
-    if (exactUp) {
-      const directAudioUrl = `/api/stream/${exactUp.id}`;
-      return { youtubeId: null, youtubeCandidates: [], directAudioUrl, source: 'uploaded', versionLabel: null };
-    }
-  } catch {
-    /* continue */
-  }
+  const hits =
+    artist && title && !isAlternate(title, artist)
+      ? await searchYoutubeFullTrackCandidates({ artist, title, duration, fresh: forceRefresh })
+      : [];
+  const candidates = hits.map((v) => v.videoId);
+  const youtubeId = candidates[0] ?? null;
+  const directAudioUrl = null;
+  const versionLabel = null;
+  const resolvedSource = youtubeId ? 'studio_v2' : 'none';
 
-  const cleanTitle = stripEditionSuffix(title);
-  const primaryArtist = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
-
-  // ──────────────────────────────────────────────────────────────────────
-  // LEVEL 1: Exact studio "${artist} - ${title} official audio" ±6s tolerance
-  // ──────────────────────────────────────────────────────────────────────
-  let level1Result: YoutubeCandidate | null = null;
-
-  if (duration > 0) {
-    const level1Candidates = await searchYoutubeFullTrackCandidates({
-      artist,
-      title,
-      duration,
-      fresh: forceRefresh,
-    });
-
-    const level1Filtered = level1Candidates.filter((v) => {
-      const hay = `${v.videoTitle} ${v.channel}`;
-      if (YT_HARD_BAD.test(hay)) return false;
-      if (duration > 0) {
-        const vdur = parseDurationString(v.videoTitle);
-        if (vdur <= 0) return false;
-        const diff = Math.abs(vdur - duration);
-        if (diff > 6) return false;
-      }
-      const isArtTrack = v.videoTitle && norm(v.videoTitle) === norm(cleanTitle);
-      const hasStudioHint = YT_STUDIO_HINT.test(v.videoTitle);
-      if (!isArtTrack && !hasStudioHint) return false;
-      const primaryArtistNorm = norm(primaryArtist);
-      const artistFound = Boolean(
-        primaryArtistNorm &&
-          primaryArtistNorm.length >= 3 &&
-          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
-      );
-      if (!artistFound) return false;
-      return true;
-    });
-
-    if (level1Filtered.length > 0) {
-      level1Filtered.sort((a, b) => b.score - a.score);
-      level1Result = level1Filtered[0];
-    }
-  }
-
-  // ──────────────────────────────────────────────────────────────────────
-  // LEVEL 2: Expanded search "${artist} - ${title}" and "${artist} ${title} audio" ±25s tolerance
-  //          Allow non-Topic channels, exclude explicit karaoke/nightcore/slowed (unless in original name)
-  // ──────────────────────────────────────────────────────────────────────
-  let level2Result: YoutubeCandidate | null = null;
-
-  const level2Queries = new Set<string>();
-  level2Queries.add(`${primaryArtist} - ${cleanTitle}`);
-  level2Queries.add(`${primaryArtist} ${cleanTitle} audio`);
-  level2Queries.add(`${primaryArtist} ${cleanTitle}`);
-
-  for (const query of level2Queries) {
-    const level2Candidates = await searchYoutubeFullTrackCandidates({
-      artist,
-      title,
-      duration,
-      fresh: forceRefresh,
-    });
-
-    const filtered = level2Candidates.filter((v) => {
-      const hay = `${v.videoTitle} ${v.channel}`;
-      const originalText = `${artist} ${title}`.toLowerCase();
-      const isExcludedPattern = /\b(cover|кавер|karaoke|караоке|nightcore|slowed|8[-]?bit)\b/i.test(hay);
-      if (isExcludedPattern) {
-        const originalHasExcluded = /\b(cover|кавер|karaoke|караоке|nightcore|slowed|8[-]?bit)\b/i.test(originalText);
-        if (!originalHasExcluded) return false;
-      }
-      if (duration > 0) {
-        const vdur = parseDurationString(v.videoTitle);
-        if (vdur > 0) {
-          const diff = Math.abs(vdur - duration);
-          if (diff > 25) return false;
-        }
-      }
-      if (YT_HARD_BAD.test(hay)) return false;
-      const primaryArtistNorm = norm(primaryArtist);
-      const artistFound = Boolean(
-        primaryArtistNorm &&
-          primaryArtistNorm.length >= 3 &&
-          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
-      );
-      if (!artistFound) return false;
-      return true;
-    });
-
-    if (filtered.length > 0) {
-      filtered.sort((a, b) => b.score - a.score);
-      level2Result = filtered[0];
-      break;
-    }
-  }
-
-  // ──────────────────────────────────────────────────────────────────────
-  // LEVEL 3: Maximum coverage for rare/lost releases
-  //          If duration === 0 or first two levels failed: take first relevant result
-  //          for "${artist} ${title}" ignoring duration check
-  // ──────────────────────────────────────────────────────────────────────
-  let level3Result: YoutubeCandidate | null = null;
-
-  if (duration === 0 || level1Result === null || level2Result === null) {
-    const level3Candidates = await searchYoutubeFullTrackCandidates({
-      artist,
-      title,
-      duration: 0,
-      fresh: forceRefresh,
-    });
-
-    const filtered = level3Candidates.filter((v) => {
-      const hay = `${v.videoTitle} ${v.channel}`;
-      const primaryArtistNorm = norm(primaryArtist);
-      const cleanTitleNorm = norm(cleanTitle);
-      const artistFound = Boolean(
-        primaryArtistNorm &&
-          primaryArtistNorm.length >= 3 &&
-          (hay.includes(primaryArtistNorm) || hay.includes(transliterate(primaryArtistNorm)))
-      );
-      if (!artistFound) return false;
-      const titleWords = cleanTitleNorm.split(' ').filter((w) => w.length >= 2);
-      if (titleWords.length === 0) return true;
-      const hasTitleWord = titleWords.some((w) => hay.includes(w));
-      if (!hasTitleWord) return false;
-      if (YT_HARD_BAD.test(hay)) return false;
-      return true;
-    });
-
-    if (filtered.length > 0) {
-      filtered.sort((a, b) => b.score - a.score);
-      level3Result = filtered[0];
-    }
-  }
-/* Level results already built above; skip old MusicBrainz/candidate logic */
-  /* pushVid removed — level-based search handles candidate selection above */
-
-  /* Old ytSearchRes/tadbRes processing removed — level-based search handles candidate selection above */
+  if (process.env.DATABASE_URL && youtubeId && /^(dz|it)_\d+$/.test(trackId)) {
     try {
-      const mbHeaders = { 'User-Agent': 'PulseMusicApp/4.0 (https://pulse.music.local)' };
-    let recordingIds: string[] = [];
-const pushVid = (id: string | null) => { if (id && !candidates.includes(id)) candidates.push(id); };
-
-    if (params.isrc) {
-      const mbIsrc = await fetch(
-        `https://musicbrainz.org/ws/2/isrc/${encodeURIComponent(params.isrc)}?inc=url-rels&fmt=json`,
-        {
-          headers: mbHeaders,
-          ...(forceRefresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }),
-          signal: AbortSignal.timeout(5000),
-        }
-      );
-      if (mbIsrc.ok) {
-        const mb = (await mbIsrc.json()) as {
-          recordings?: Array<{ id?: string; relations?: Array<{ url?: { resource?: string } }> }>;
-        };
-        for (const rec of mb.recordings ?? []) {
-          if (rec.id) recordingIds.push(rec.id);
-          for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
-        }
-      }
-    }
-
-    // If ISRC is absent / incomplete, search exact recording + artist and inspect top matches.
-    if (recordingIds.length === 0) {
-      const query = `recording:"${cleanTitle.replace(/"/g, '')}" AND artist:"${primaryArtist.replace(/"/g, '')}"`;
-      const mbSearch = await fetch(
-        `https://musicbrainz.org/ws/2/recording?query=${encodeURIComponent(query)}&limit=3&fmt=json`,
-        {
-          headers: mbHeaders,
-          ...(forceRefresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }),
-          signal: AbortSignal.timeout(5000),
-        }
-      );
-      if (mbSearch.ok) {
-        const found = (await mbSearch.json()) as { recordings?: Array<{ id?: string; score?: number }> };
-        recordingIds = (found.recordings ?? [])
-          .filter((r) => (r.score ?? 0) >= 90 && Boolean(r.id))
-          .map((r) => r.id as string)
-          .slice(0, 2);
-      }
-    }
-
-    for (const recId of recordingIds.slice(0, 2)) {
-      const detail = await fetch(
-        `https://musicbrainz.org/ws/2/recording/${encodeURIComponent(recId)}?inc=url-rels&fmt=json`,
-        {
-          headers: mbHeaders,
-          ...(forceRefresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }),
-          signal: AbortSignal.timeout(5000),
-        }
-      );
-      if (!detail.ok) continue;
-      const rec = (await detail.json()) as { relations?: Array<{ url?: { resource?: string } }> };
-      for (const rel of rec.relations ?? []) pushVid(extractYoutubeId(rel.url?.resource));
-    }
-  } catch {
-      /* MusicBrainz unavailable — regular search candidates still work */
-      }
-
-  // Build final result from best available level
-  const candidates: string[] = [];
-  const candidateVersions = new Map<string, string | null>();
-  let youtubeId: string | null = null;
-  let resolvedSource = 'none';
-  let versionLabel: string | null = null;
-
-  const levelResults = [level1Result, level2Result, level3Result].filter(
-    (r): r is YoutubeCandidate => r !== null
-  );
-
-  for (const v of levelResults) {
-    candidates.push(v.videoId);
-    const askedAlternate = requestedAlternate(title, artist);
-    const found = detectVersion(v.videoTitle, v.channel);
-    candidateVersions.set(v.videoId, askedAlternate || found.kind === 'studio' ? null : found.label);
-  }
-
-  if (candidates.length > 0) {
-    youtubeId = candidates[0];
-    versionLabel = candidateVersions.get(youtubeId) ?? null;
-    resolvedSource = 'youtube_full';
-  }
-
-  
-
-  // Cache the resolution
-  if (youtubeId || levelResults.length > 0) {
-    try {
-      await db.insert(trackResolutions).values({
-        trackId,
-        youtubeId,
-        youtubeCandidates: candidates,
-        source: resolvedSource,
-        versionLabel,
-        updatedAt: new Date(),
-      }).onConflictDoUpdate({
-        target: trackResolutions.trackId,
-        set: {
+      await db
+        .insert(trackResolutions)
+        .values({
+          trackId,
           youtubeId,
           youtubeCandidates: candidates,
+          directAudioUrl,
           source: resolvedSource,
           versionLabel,
-          updatedAt: new Date(),
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: trackResolutions.trackId,
+          setWhere: notInArray(trackResolutions.source, ['user', 'user_upload']),
+          set: {
+            youtubeId,
+            youtubeCandidates: candidates,
+            directAudioUrl,
+            source: resolvedSource,
+            versionLabel,
+            updatedAt: new Date(),
+          },
+        });
     } catch {
       /* ignore */
     }
+  }
+
   return {
-    youtubeId: youtubeId,
+    youtubeId,
     youtubeCandidates: candidates,
-    directAudioUrl: null,
+    directAudioUrl,
     source: resolvedSource,
     versionLabel,
   };
-}
-  return {
-    youtubeId: null,
-    youtubeCandidates: [],
-    directAudioUrl: null,
-    source: 'none',
-    versionLabel: null,
-  };
-
-}
-/**
- * Resolves a verified FULL-LENGTH direct audio stream URL (never a 30-second preview!)
- * for `/api/stream/[id]` when downloading or streaming direct MP3s.
- */
-export async function resolveDirectFullAudioForStream(params: {
-  trackId: string;
-  artist?: string;
-  title?: string;
-  duration?: number;
-}): Promise<string | null> {
-  const { trackId } = params;
-  let { artist = '', title = '', duration = 0 } = params;
-
-  // Check DB first
-  try {
-    const linked = await db.select().from(trackResolutions).where(eq(trackResolutions.trackId, trackId)).limit(1);
-    if (linked[0]?.directAudioUrl) return linked[0].directAudioUrl;
-  } catch {
-    /* ignore */
-  }
-
-  // Fetch metadata from Deezer / iTunes if artist or title missing
-  if ((!artist || !title) && trackId.startsWith('dz_')) {
-    try {
-      const dz = await deezerFetch<DeezerTrack>(`/track/${encodeURIComponent(trackId.slice(3))}`, 3600);
-      artist = dz.artist?.name ?? artist;
-      title = dz.title ?? title;
-      duration = Math.round(dz.duration ?? duration);
-    } catch {
-      /* ignore */
-    }
-  } else if ((!artist || !title) && trackId.startsWith('it_')) {
-    try {
-      const res = await fetch(`https://itunes.apple.com/lookup?id=${encodeURIComponent(trackId.slice(3))}&country=ru`, {
-        next: { revalidate: 3600 },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { results?: ItunesTrack[] };
-        const it = json.results?.[0];
-        if (it) {
-          artist = it.artistName ?? artist;
-          title = it.trackName ?? title;
-          duration = Math.round((it.trackTimeMillis ?? 0) / 1000) || duration;
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  if (!artist || !title) return null;
-
-  // 1. Check verified Internet Archive studio full MP3 (used only for direct file download, not overwriting YT playback)
-  const iaUrl = await findVerifiedArchiveStudioMp3({ artist, title, duration });
-  if (iaUrl) {
-    return iaUrl;
-  }
-
-  // 2. Check open Audius catalog for an exact artist + title + studio duration full MP3 (non-cover!)
-  try {
-    const auList = await searchAudiusTracks(`${artist} ${title}`, 8);
-    const primaryArtistNorm = norm(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
-    const titleNorm = norm(title);
-    const exactAu = auList.find((au) => {
-      if (isCoverOrBootleg(au)) return false;
-      if (au.duration < 60) return false;
-      if (duration > 45 && Math.abs(au.duration - duration) > 12) return false;
-      const auHay = `${norm(au.artist)} ${norm(au.title)}`;
-      return auHay.includes(primaryArtistNorm) && norm(au.title).includes(titleNorm);
-    });
-    if (exactAu) {
-      const rawAuId = exactAu.id.replace(/^au_/, '');
-      const auStream = `${AUDIUS_HOSTS[0]}/v1/tracks/${encodeURIComponent(rawAuId)}/stream`;
-      return auStream;
-    }
-  } catch {
-    /* ignore */
-  }
-
-  return null;
-}
-
-/**
- * Resolves an official 30-second preview MP3 URL from Deezer or iTunes.
- * Used as the absolute last resort when no full-length source exists,
- * so the user hears a clip of the correct track instead of a wrong track or 404.
- */
-export async function resolveOfficialPreview(params: {
-  trackId: string;
-  artist?: string;
-  title?: string;
-  duration?: number;
-  isrc?: string;
-}): Promise<{ previewUrl: string | null; source: 'deezer' | 'itunes' | null }> {
-  const { trackId, artist = '', title = '', duration = 0, isrc } = params;
-
-  // Try Deezer preview first (public API, no key required)
-  if (trackId.startsWith('dz_')) {
-    try {
-      const dz = await deezerFetch<DeezerTrack>(`/track/${encodeURIComponent(trackId.slice(3))}`, 3600);
-      if (dz?.preview) {
-        return { previewUrl: dz.preview, source: 'deezer' };
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // Try iTunes preview
-  if (trackId.startsWith('it_')) {
-    try {
-      const res = await fetch(
-        `https://itunes.apple.com/lookup?id=${encodeURIComponent(trackId.slice(3))}&country=ru`,
-        { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) }
-      );
-      if (res.ok) {
-        const json = (await res.json()) as { results?: ItunesTrack[] };
-        const it = json.results?.[0];
-        if (it?.previewUrl) {
-          return { previewUrl: it.previewUrl, source: 'itunes' };
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // Fallback: search Deezer by artist + title
-  if (artist && title) {
-    try {
-      const res = await deezerFetch<{ data?: DeezerTrack[] }>(
-        `/search?q=${encodeURIComponent(`${artist} ${title}`)}&limit=5`,
-        180
-      );
-      const exact = res.data?.find((t) => {
-        const tNorm = norm(t.title ?? '');
-        const aNorm = norm(t.artist?.name ?? '');
-        const qTitle = norm(title);
-        const qArtist = norm(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
-        return (
-          tNorm === qTitle ||
-          tNorm.includes(qArtist) ||
-          (qArtist.length >= 3 && aNorm.includes(qArtist))
-        );
-      });
-      if (exact?.preview) {
-        return { previewUrl: exact.preview, source: 'deezer' };
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // Fallback: search iTunes by artist + title
-  if (artist && title) {
-    try {
-      const searchParams = new URLSearchParams({
-        term: `${artist} ${title}`,
-        country: 'ru',
-        entity: 'song',
-        limit: '5',
-      });
-      const res = await fetch(`https://itunes.apple.com/search?${searchParams.toString()}`, {
-        next: { revalidate: 180 },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { results?: ItunesTrack[] };
-        const exact = json.results?.find((it) => {
-          const tNorm = norm(it.trackName ?? '');
-          const aNorm = norm(it.artistName ?? '');
-          const qTitle = norm(title);
-          const qArtist = norm(artist.split(/,|&|\bfeat\.?\b/i)[0] ?? artist);
-          return tNorm === qTitle || (qArtist.length >= 3 && aNorm.includes(qArtist));
-        });
-        if (exact?.previewUrl) {
-          return { previewUrl: exact.previewUrl, source: 'itunes' };
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  return { previewUrl: null, source: null };
 }

@@ -129,7 +129,7 @@ export async function searchRadioStations(opts: { query?: string; tag?: string; 
       const res = await fetch(`${host}/json/stations/search?${params.toString()}`, {
         headers: { 'User-Agent': 'PulseMusicApp/2.0', Accept: 'application/json' },
         next: { revalidate: 600 },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(2400),
       });
       if (!res.ok) continue;
       const list = (await res.json()) as RadioStationRaw[];
@@ -153,7 +153,7 @@ export async function resolveRadioStreamById(id: string): Promise<string | null>
       const res = await fetch(`${host}/json/stations/byuuid/${encodeURIComponent(uuid)}`, {
         headers: { 'User-Agent': 'PulseMusicApp/2.0', Accept: 'application/json' },
         next: { revalidate: 1800 },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(2600),
       });
       if (!res.ok) continue;
       const list = (await res.json()) as RadioStationRaw[];

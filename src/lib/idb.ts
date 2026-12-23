@@ -14,8 +14,21 @@ function openDB(): Promise<IDBDatabase> {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error('IDB error'));
+      req.onsuccess = () => {
+        const handle = req.result;
+        handle.onversionchange = () => {
+          handle.close();
+          dbPromise = null;
+        };
+        handle.onclose = () => {
+          dbPromise = null;
+        };
+        resolve(handle);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error ?? new Error('IDB error'));
+      };
     });
   }
   return dbPromise;
@@ -26,6 +39,7 @@ export async function idbPutTrack(id: string, blob: Blob): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).put(blob, id);
+    tx.onabort = () => reject(tx.error ?? new Error('IDB abort'));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('IDB put error'));
   });
@@ -46,6 +60,7 @@ export async function idbDeleteTrack(id: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).delete(id);
+    tx.onabort = () => reject(tx.error ?? new Error('IDB abort'));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('IDB delete error'));
   });

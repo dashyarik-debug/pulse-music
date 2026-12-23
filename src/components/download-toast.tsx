@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, CheckCircle2, Loader2, Sparkles, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { usePlayer } from '@/store/app';
 import { formatBytes } from '@/lib/format';
 
@@ -45,7 +45,7 @@ export function DownloadToast() {
               <div className="flex items-center gap-1.5">
                 <p className="truncate text-xs font-extrabold text-white">
                   {notice.stage === 'converting'
-                    ? 'Авто-ss конвертация с YouTube…'
+                    ? 'Подготовка аудио…'
                     : notice.stage === 'downloading'
                       ? `Скачивание в приложение · ${Math.round(notice.progress * 100)}%`
                       : notice.stage === 'done'
@@ -65,12 +65,6 @@ export function DownloadToast() {
                       : ''}
               </p>
 
-              {notice.ssUrl && (
-                <p className="mt-0.5 flex items-center gap-1 truncate font-mono text-[10px] text-accent/80">
-                  <Sparkles size={10} className="shrink-0" />
-                  {notice.ssUrl.replace(/^https?:\/\/(www\.)?/, '')}
-                </p>
-              )}
             </div>
 
             {notice.stage === 'done' && (

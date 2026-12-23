@@ -8,8 +8,8 @@ import { House, Search, Radio, LibraryBig } from 'lucide-react';
 const ITEMS = [
   { href: '/', label: 'Главная', icon: House },
   { href: '/search', label: 'Поиск', icon: Search },
-  { href: '/radio', label: 'Радио 24/7', icon: Radio },
-  { href: '/library', label: 'Моя музыка', icon: LibraryBig },
+  { href: '/radio', label: 'Радио', icon: Radio },
+  { href: '/library', label: 'Медиатека', icon: LibraryBig },
 ];
 
 export function BottomNav() {
@@ -28,8 +28,15 @@ export function BottomNav() {
             <Link
               key={href}
               href={href}
+              aria-current={active ? 'page' : undefined}
+              onClick={(e) => {
+                if (!navigator.onLine) {
+                  e.preventDefault();
+                  location.assign(href);
+                }
+              }}
               className={`relative flex flex-col items-center gap-1 py-2.5 transition-colors ${
-                active ? 'text-white' : 'text-white/40'
+                active ? 'text-white' : 'text-white/60'
               }`}
             >
               {active && (
@@ -40,7 +47,9 @@ export function BottomNav() {
                 />
               )}
               <Icon size={21} strokeWidth={active ? 2.4 : 2} />
-              <span className={`text-[10px] font-semibold tracking-wide ${active ? 'text-accent' : ''}`}>{label}</span>
+              <span className={`text-[10px] font-semibold tracking-wide ${active ? 'text-accent' : ''}`}>
+                {label}
+              </span>
             </Link>
           );
         })}

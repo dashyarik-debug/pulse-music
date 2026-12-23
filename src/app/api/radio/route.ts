@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {within} from '@/lib/catalog';
 import { CURATED_RADIO_TRACKS, searchRadioStations } from '@/lib/radio';
 
 export async function GET(req: NextRequest) {
@@ -8,7 +9,7 @@ export async function GET(req: NextRequest) {
   const country = (sp.get('country') ?? '').trim();
 
   if (!q && !tag && !country) {
-    const ruTop = await searchRadioStations({ countrycode: 'RU', limit: 16 });
+    const ruTop = await within(searchRadioStations({ countrycode: 'RU', limit: 16 }),3000,[]);
     return NextResponse.json({
       curated: CURATED_RADIO_TRACKS,
       stations: ruTop,

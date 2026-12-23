@@ -5,17 +5,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { trackResolutions, uploadedTracks } from '@/db/schema';
-import { extractFullTrackViaSsYoutube, invalidateCachedAudio } from '@/lib/audio-extractor';
+import { extractFullTrackViaSsYoutube } from '@/lib/audio-extractor';
 import { listUploadedTracks, mapUploadedRow } from '@/lib/catalog';
 import { extractYoutubeVideoId } from '@/lib/ss-youtube';
 
+export const maxDuration = 100;
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const UPLOAD_DIR = '/tmp/pulse-uploads';
+const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
 
 function parseFilenameMeta(filename: string): { artist: string; title: string } {
-  const withoutExt = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ').trim();
+  const withoutExt = filename
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/_/g, ' ')
+    .trim();
   const parts = withoutExt.split(/\s+[-–—]\s+/);
   if (parts.length >= 2) {
     return {
@@ -32,9 +36,11 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!process.env.DATABASE_URL) return Response.json({ error: 'База данных не подключена' }, { status: 503 });
   try {
     const contentType = req.headers.get('content-type') ?? '';
 
+    // Mode A: Import by direct audio URL (JSON body)
     if (contentType.includes('application/json')) {
       const body = (await req.json()) as {
         audioUrl?: string;
@@ -49,14 +55,13 @@ export async function POST(req: NextRequest) {
       const audioUrl = (body.audioUrl ?? '').trim();
       const ytVid = extractYoutubeVideoId(audioUrl);
 
+      // If user pasted a YouTube or ssyoutube link, automatically convert via `ss` & download real audio into app!
       if (ytVid) {
         const extracted = await extractFullTrackViaSsYoutube(audioUrl);
         if (!extracted) {
           return NextResponse.json({ error: 'Не удалось скачать аудиодорожку с YouTube' }, { status: 502 });
         }
-        await mkdir(UPLOAD_DIR, { recursive: true });
-        const storedName = `ss-${extracted.videoId}-${Date.now()}-${randomUUID().slice(0, 6)}.m4a`;
-        await writeFile(path.join(UPLOAD_DIR, storedName), extracted.buffer);
+        const storedName = 'yt:' + extracted.videoId;
 
         const title = (body.title ?? '').trim() || extracted.title;
         const artist = (body.artist ?? '').trim() || extracted.artist;
@@ -66,7 +71,7 @@ export async function POST(req: NextRequest) {
           .values({
             title,
             artist,
-            album: (body.album ?? '').trim() || 'Скачано с YouTube (ss)',
+            album: (body.album ?? '').trim() || 'Импорт из YouTube',
             duration: Math.max(0, Math.round(Number(body.duration) || extracted.duration || 0)),
             mimeType: 'audio/mp4',
             fileSize: extracted.buffer.length,
@@ -77,7 +82,6 @@ export async function POST(req: NextRequest) {
           .returning();
 
         if (body.attachToTrackId) {
-          await invalidateCachedAudio(body.attachToTrackId);
           const internalStream = `${req.nextUrl.origin}/api/stream/up_${inserted.id}`;
           await db
             .insert(trackResolutions)
@@ -88,15 +92,23 @@ export async function POST(req: NextRequest) {
             })
             .onConflictDoUpdate({
               target: trackResolutions.trackId,
-              set: { directAudioUrl: internalStream, youtubeId: null, source: 'user_upload', updatedAt: new Date() },
+              set: {
+                directAudioUrl: internalStream,
+                youtubeId: null,
+                source: 'user_upload',
+                updatedAt: new Date(),
+              },
             });
         }
 
         return NextResponse.json({ track: mapUploadedRow(inserted), ssUrl: extracted.ssUrl });
       }
 
-      if (!/^https?:\/\/\S+/i.test(audioUrl)) {
-        return NextResponse.json({ error: 'Укажи ссылку на YouTube или прямую http(s) ссылку на аудиофайл' }, { status: 400 });
+      if (!/^https:\/\/\S+/i.test(audioUrl)) {
+        return NextResponse.json(
+          { error: 'Укажи ссылку на YouTube или прямую HTTPS ссылку на аудиофайл' },
+          { status: 400 }
+        );
       }
       const parsed = parseFilenameMeta(audioUrl.split('/').pop()?.split('?')[0] ?? 'Аудио');
       const title = (body.title ?? '').trim() || parsed.title;
@@ -118,7 +130,6 @@ export async function POST(req: NextRequest) {
         .returning();
 
       if (body.attachToTrackId) {
-        await invalidateCachedAudio(body.attachToTrackId);
         await db
           .insert(trackResolutions)
           .values({
@@ -135,6 +146,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ track: mapUploadedRow(inserted) });
     }
 
+    // Mode B: Multipart audio file upload from phone / computer
+    if (process.env.VERCEL)
+      return NextResponse.json({ error: 'Сохрани файл в локальную фонотеку' }, { status: 413 });
     const form = await req.formData();
     const file = form.get('file');
     if (!(file instanceof File) || file.size === 0) {
@@ -146,7 +160,11 @@ export async function POST(req: NextRequest) {
 
     await mkdir(UPLOAD_DIR, { recursive: true });
 
-    const origExt = path.extname(file.name).toLowerCase().replace(/[^.a-z0-9]/g, '') || '.mp3';
+    const origExt =
+      path
+        .extname(file.name)
+        .toLowerCase()
+        .replace(/[^.a-z0-9]/g, '') || '.mp3';
     const storedName = `${Date.now()}-${randomUUID().slice(0, 8)}${origExt}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await writeFile(path.join(UPLOAD_DIR, storedName), buffer);
@@ -175,8 +193,8 @@ export async function POST(req: NextRequest) {
       })
       .returning();
 
+    // If uploaded specifically to attach a full studio file to an existing catalog track:
     if (attachToTrackId) {
-      await invalidateCachedAudio(attachToTrackId);
       const origin = req.nextUrl.origin;
       const internalStream = `${origin}/api/stream/up_${inserted.id}`;
       await db
@@ -193,27 +211,30 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ track: mapUploadedRow(inserted) });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Ошибка загрузки файла' },
+      { error: 'Ошибка загрузки файла' },
       { status: 500 }
     );
   }
 }
 
 export async function DELETE(req: NextRequest) {
+  if (!process.env.DATABASE_URL) return Response.json({ error: 'База данных не подключена' }, { status: 503 });
   const raw = (req.nextUrl.searchParams.get('id') ?? '').replace(/^up_/, '');
   const numId = Number(raw);
   if (!Number.isInteger(numId) || numId <= 0) {
-    return NextResponse.json({ error: 'Некорректный ID' }, { status: 400 });
+    return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
   }
-  const rows = await db.select().from(uploadedTracks).where(eq(uploadedTracks.id, numId)).limit(1);
-  const row = rows[0];
-  if (row) {
-    await db.delete(uploadedTracks).where(eq(uploadedTracks.id, numId));
-    if (!/^https?:\/\//i.test(row.fileName)) {
-      await unlink(path.join(UPLOAD_DIR, path.basename(row.fileName))).catch(() => {});
+  try {
+    const rows = await db.select().from(uploadedTracks).where(eq(uploadedTracks.id, numId)).limit(1);
+    if (rows[0] && !rows[0].fileName.startsWith('yt:') && !/^https?:\/\//i.test(rows[0].fileName)) {
+      const fullPath = path.join(UPLOAD_DIR, path.basename(rows[0].fileName));
+      await unlink(fullPath).catch(() => {});
     }
+    await db.delete(uploadedTracks).where(eq(uploadedTracks.id, numId));
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: 'Delete failed' }, { status: 500 });
   }
-  return NextResponse.json({ ok: true });
 }

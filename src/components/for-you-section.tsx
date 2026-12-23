@@ -1,4 +1,5 @@
 'use client';
+import { clientTimeout } from '@/lib/client-timeout';
 
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
@@ -31,9 +32,7 @@ function useTasteSeeds() {
     for (const d of Object.values(downloads)) push(d.track, 4, d.savedAt);
     for (const h of Object.values(history)) push(h.track, Math.min(1 + h.plays, 4), h.playedAt);
 
-    const ranked = Array.from(scored.values()).sort(
-      (a, b) => b.score - a.score || b.at - a.at
-    );
+    const ranked = Array.from(scored.values()).sort((a, b) => b.score - a.score || b.at - a.at);
 
     const artistIds: string[] = [];
     const artistNames: string[] = [];
@@ -43,7 +42,8 @@ function useTasteSeeds() {
     for (const { track } of ranked) {
       exclude.push(track.id);
       if (track.artistId && !artistIds.includes(track.artistId)) artistIds.push(track.artistId);
-      else if (!track.artistId && track.artist && !artistNames.includes(track.artist)) artistNames.push(track.artist);
+      else if (!track.artistId && track.artist && !artistNames.includes(track.artist))
+        artistNames.push(track.artist);
       if (track.genre && !genres.includes(track.genre)) genres.push(track.genre);
     }
 
@@ -67,16 +67,17 @@ export function ForYouSection() {
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [personalized, setPersonalized] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const seedSignature = `${seeds.artistIds.join(',')}|${seeds.artistNames.join(',')}|${seeds.genres.join(',')}`;
 
   useEffect(() => {
     if (!mounted) return;
     let alive = true;
-    setLoading(true);
 
+    const controller = new AbortController();
     fetch('/api/recommend', {
+      signal: clientTimeout(9500, controller.signal),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -89,7 +90,8 @@ export function ForYouSection() {
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { tracks?: Track[]; personalized?: boolean } | null) => {
-        if (!alive || !data) return;
+        if (!alive) return;
+        if (!data) return setTracks([]);
         setTracks(data.tracks ?? []);
         setPersonalized(Boolean(data.personalized));
       })
@@ -98,6 +100,7 @@ export function ForYouSection() {
 
     return () => {
       alive = false;
+      controller.abort();
     };
   }, [mounted, seedSignature, reloadKey, seeds.artistIds, seeds.artistNames, seeds.genres, seeds.exclude]);
 
@@ -122,7 +125,10 @@ export function ForYouSection() {
           <button
             type="button"
             aria-label="Обновить подборку"
-            onClick={() => setReloadKey((k) => k + 1)}
+            onClick={() => {
+              setLoading(true);
+              setReloadKey((k) => k + 1);
+            }}
             className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-white/60 transition-colors hover:text-accent active:scale-90"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />

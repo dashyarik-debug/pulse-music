@@ -52,11 +52,11 @@ export async function GET(req: NextRequest) {
     const targetUrl = sp.get('url') || `${origin}/install`;
     const svg = await QRCode.toString(targetUrl, {
       type: 'svg',
-      margin: 1,
+      margin: 4,
       width: 240,
       color: {
-        dark: 'var(--color-accent)',
-        light: '#0c0c13',
+        dark: '#08080d',
+        light: '#ffffff',
       },
     });
     return new Response(svg, {

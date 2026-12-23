@@ -21,6 +21,7 @@ import {
 import { useLibrary, usePlayer } from '@/store/app';
 import { useMounted } from '@/lib/hooks';
 import { formatBytes } from '@/lib/format';
+import { saveLocalFile } from '@/lib/local-music';
 import { idbDeleteTrack } from '@/lib/idb';
 import { exportOfflineTrack, saveTrackAsFile } from '@/lib/download';
 import { ArtImage } from '@/components/art-image';
@@ -35,9 +36,8 @@ function LibraryInner() {
   const searchParams = useSearchParams();
   const initialTab = (searchParams.get('tab') as Tab) || 'likes';
 
-  const [tab, setTab] = useState<Tab>(
-    initialTab === 'uploads' || initialTab === 'downloads' ? initialTab : 'likes'
-  );
+  const tab: Tab = initialTab === 'uploads' || initialTab === 'downloads' ? initialTab : 'likes';
+  const setTab = (name: Tab) => window.history.replaceState(null, '', '/library?tab=' + name);
   const likes = useLibrary((s) => s.likes);
   const downloads = useLibrary((s) => s.downloads);
   const removeDownload = useLibrary((s) => s.removeDownload);
@@ -53,11 +53,6 @@ function LibraryInner() {
   const [importArtist, setImportArtist] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    const t = searchParams.get('tab');
-    if (t === 'uploads' || t === 'downloads' || t === 'likes') setTab(t);
-  }, [searchParams]);
-
   const refreshUploads = async () => {
     try {
       const res = await fetch('/api/uploads');
@@ -71,7 +66,8 @@ function LibraryInner() {
   };
 
   useEffect(() => {
-    void refreshUploads();
+    const timer = setTimeout(refreshUploads, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleFilesSelected = async (files: FileList | null) => {
@@ -80,16 +76,25 @@ function LibraryInner() {
     setUploadStatus(`Загрузка файлов (0/${files.length})…`);
     const deviceId = useLibrary.getState().ensureDeviceId();
 
-    let okCount = 0;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      setUploadStatus(`Загрузка (${i + 1}/${files.length}): ${file.name}`);
+    let okCount = 0,
+      localCount = 0;
+    const selected = Array.from(files);
+    for (let i = 0; i < selected.length; i++) {
+      const file = selected[i];
+      setUploadStatus(`Загрузка (${i + 1}/${selected.length}): ${file.name}`);
       try {
         const form = new FormData();
         form.set('file', file);
         form.set('deviceId', deviceId);
-        const res = await fetch('/api/uploads', { method: 'POST', body: form });
-        if (res.ok) okCount++;
+        const res =
+          navigator.onLine && file.size < 4_000_000
+            ? await fetch('/api/uploads', { method: 'POST', body: form }).catch(() => null)
+            : null;
+        if (!res?.ok) {
+          await saveLocalFile(file);
+          localCount++;
+        }
+        okCount++;
       } catch {
         /* continue */
       }
@@ -97,6 +102,7 @@ function LibraryInner() {
 
     await refreshUploads();
     setUploading(false);
+    if (localCount) setTab('downloads');
     setUploadStatus(okCount > 0 ? `Готово! Загружено треков: ${okCount}` : 'Не удалось загрузить файл');
     setTimeout(() => setUploadStatus(null), 3500);
   };
@@ -288,7 +294,8 @@ function LibraryInner() {
                 <div>
                   <h2 className="text-base font-extrabold text-white">Загрузи любые свои MP3 / FLAC / M4A</h2>
                   <p className="mt-1 text-xs leading-relaxed text-white/55">
-                    Выбери оригинальные аудиофайлы с телефона (из Загрузок или Telegram) — они сохранятся в облачной базе Pulse и будут играть целиком без ограничений и рекламы.
+                    На Vercel файлы остаются на устройстве в разделе «Скачанные». При размещении на своём сервере
+                    файлы до 4 МБ могут быть видны другим пользователям.
                   </p>
                 </div>
               </div>

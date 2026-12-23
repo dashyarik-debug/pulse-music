@@ -30,7 +30,7 @@ export default function RadioPage() {
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+
     const sp = new URLSearchParams();
     if (debounced) sp.set('q', debounced);
     else if (tag) sp.set('tag', tag);
@@ -78,7 +78,7 @@ export default function RadioPage() {
           <Search size={17} className="shrink-0 text-white/35" />
           <input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {setQuery(e.target.value);}}
             type="search"
             placeholder="Найти радиостанцию (Record, DFM, BBC, Lofi…)"
             className="w-full min-w-0 bg-transparent text-sm font-medium text-white outline-none placeholder:text-white/30 [&::-webkit-search-cancel-button]:hidden"
@@ -101,7 +101,7 @@ export default function RadioPage() {
               <button
                 key={t.id || 'ru'}
                 type="button"
-                onClick={() => setTag(t.id)}
+                onClick={() => {if(tag!==t.id)setLoading(true); setTag(t.id);}}
                 className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
                   tag === t.id
                     ? 'bg-accent text-black'

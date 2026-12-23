@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   const deviceId = (req.nextUrl.searchParams.get('deviceId') ?? '').trim();
-  if (!deviceId) return NextResponse.json({ likes: [] });
+  if (!process.env.DATABASE_URL || !deviceId) return NextResponse.json({ likes: [] });
 
   try {
     const rows = await db
@@ -29,6 +29,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!process.env.DATABASE_URL) return Response.json({error:'База данных не подключена'},{status:503});
   try {
     const body = (await req.json()) as {
       deviceId?: string;

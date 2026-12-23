@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useMounted } from '@/lib/hooks';
 import { BellRing, Check } from 'lucide-react';
 
 /**
@@ -8,18 +9,12 @@ import { BellRing, Check } from 'lucide-react';
  * (a persistent notification with action buttons published by the Service Worker).
  */
 export function LockScreenLikeToggle() {
-  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
+  const mounted = useMounted();
+  const [chosen, setPermission] = useState<NotificationPermission>();
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (typeof Notification === 'undefined') {
-      setPermission('unsupported');
-      return;
-    }
-    setPermission(Notification.permission);
-  }, []);
-
-  if (permission === 'unsupported') return null;
+  const permission =
+    chosen ?? (mounted && typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+  if (permission === 'unsupported' || permission === 'denied') return null;
 
   if (permission === 'granted') {
     return (
@@ -35,7 +30,7 @@ export function LockScreenLikeToggle() {
   return (
     <button
       type="button"
-      disabled={busy || permission === 'denied'}
+      disabled={busy}
       onClick={async () => {
         setBusy(true);
         try {
@@ -47,15 +42,11 @@ export function LockScreenLikeToggle() {
           setBusy(false);
         }
       }}
-      title={
-        permission === 'denied'
-          ? 'Разреши уведомления для этого сайта в настройках браузера'
-          : 'Включить кнопку ❤️ Лайк на экране блокировки'
-      }
+      title="Включить уведомления с кнопкой лайка"
       className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 text-[11px] font-semibold text-white/75 transition-colors hover:border-accent/50 hover:text-white disabled:opacity-50"
     >
       <BellRing size={12} className="text-accent" />
-      {permission === 'denied' ? 'Лайк вне приложения: разреши уведомления' : 'Лайк с экрана блокировки'}
+      Лайк с экрана блокировки
     </button>
   );
 }

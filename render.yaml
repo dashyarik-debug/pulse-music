@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: pulse-music-stream
+    runtime: docker
+    plan: free
+    dockerfilePath: ./streaming/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: STREAM_API_TOKEN
+        generateValue: true

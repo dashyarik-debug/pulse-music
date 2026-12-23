@@ -28,6 +28,7 @@ import {
 import { useLibrary, usePlayer } from '@/store/app';
 import { useTurbo } from '@/store/turbo';
 import { formatDuration } from '@/lib/format';
+import { saveLocalFile } from '@/lib/local-music';
 import { saveTrackAsFile } from '@/lib/download';
 import { ArtImage } from './art-image';
 import { LikeButton } from './like-button';
@@ -99,8 +100,8 @@ export function FullPlayer() {
       : resolvingFull
         ? 'Подключение полного трека…'
         : hasVideoOption && videoViewMode === 'video'
-          ? 'Режим клипа · Полный трек'
-          : 'Фоновый режим · Полный трек';
+          ? 'Видео · Оставь плеер открытым'
+          : 'Аудио';
 
   const handleSaveLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,6 +120,7 @@ export function FullPlayer() {
         directAudioUrl?: string | null;
         error?: string;
       };
+      if (usePlayer.getState().currentTrack()?.id !== track.id) return;
       if (!res.ok) {
         setAttachMsg(data.error ?? 'Ошибка сохранения');
       } else {
@@ -166,7 +168,19 @@ export function FullPlayer() {
       form.set('deviceId', useLibrary.getState().ensureDeviceId());
       form.set('attachToTrackId', track.id);
 
-      const res = await fetch('/api/uploads', { method: 'POST', body: form });
+      const res =
+        navigator.onLine && file.size < 4_000_000
+          ? await fetch('/api/uploads', { method: 'POST', body: form }).catch(() => null)
+          : null;
+      if (!res?.ok) {
+        await saveLocalFile(file, track);
+        if (usePlayer.getState().currentTrack()?.id === track.id) {
+          usePlayer.getState().bumpStreamNonce();
+          usePlayer.getState().setPlaying(true);
+        }
+        setShowAttach(false);
+        return;
+      }
       const data = (await res.json()) as { track?: { id: string }; error?: string };
       if (!res.ok || !data.track) {
         setAttachMsg(data.error ?? 'Не удалось загрузить файл');
@@ -216,7 +230,7 @@ export function FullPlayer() {
             <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-[#0a0a10]/75 to-[#0a0a10]" />
           </div>
 
-          <div className="relative z-10 flex h-full flex-col">
+          <div className="full-content relative z-10 flex h-full flex-col overflow-y-auto overscroll-contain">
             {/* Top bar */}
             <div
               className="flex items-center justify-between px-4 pt-3"
@@ -250,7 +264,10 @@ export function FullPlayer() {
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-3 min-h-0">
               {hasVideoOption && videoViewMode === 'video' ? (
                 <div className="w-full max-w-[440px]">
-                  <div className="aspect-video w-full rounded-2xl bg-black/40 ring-1 ring-white/10" />
+                  <div
+                    id="video-slot"
+                    className="aspect-video min-h-[200px] w-full overflow-hidden rounded-2xl bg-black/40 ring-1 ring-white/10"
+                  />
                 </div>
               ) : (
                 <motion.div
@@ -258,7 +275,7 @@ export function FullPlayer() {
                   initial={{ scale: 0.92, opacity: 0.4 }}
                   animate={{ scale: 1, opacity: 1 }}
                   transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-                  className="w-full max-w-[290px]"
+                  className="cover-art w-full max-w-[350px]"
                 >
                   <ArtImage
                     track={track}
@@ -280,7 +297,7 @@ export function FullPlayer() {
                           videoViewMode === 'cover' ? 'bg-accent text-black' : 'text-white/60 hover:text-white'
                         }`}
                       >
-                        <Disc3 size={12} /> Аудио (Фон)
+                        <Disc3 size={12} /> Аудио
                       </button>
                       <button
                         type="button"
@@ -379,7 +396,9 @@ export function FullPlayer() {
 
             {showQueue ? (
               <div className="relative z-10 mx-auto mb-2 max-h-[28%] w-full overflow-y-auto px-4 min-h-0">
-                <p className="px-2 pb-2 text-xs font-bold uppercase tracking-[0.2em] text-white/40">Далее в очереди</p>
+                <p className="px-2 pb-2 text-xs font-bold uppercase tracking-[0.2em] text-white/40">
+                  Далее в очереди
+                </p>
                 {queue.map((t, i) => (
                   <button
                     key={`${t.id}-${i}`}
@@ -398,7 +417,7 @@ export function FullPlayer() {
             ) : null}
 
             {/* Meta + actions */}
-            <div className="flex items-start justify-between gap-3 px-7">
+            <div className="flex items-start justify-between gap-3 px-5">
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-xl font-bold leading-tight text-white">
                   {track.title}
@@ -443,7 +462,7 @@ export function FullPlayer() {
                 <DownloadButton
                   track={track}
                   size={16}
-                  showLabel
+
                   className="border border-white/15 bg-white/[0.06] px-3 py-1.5"
                 />
                 {!track.isLive && (
@@ -542,7 +561,7 @@ export function FullPlayer() {
 
             {/* Volume */}
             <div
-              className="flex items-center gap-3 px-7 pb-5 pt-2.5"
+              className="flex items-center gap-3 px-5 pb-5 pt-2.5"
               style={{ marginBottom: 'calc(env(safe-area-inset-bottom) + 6px)' }}
             >
               <button
@@ -553,8 +572,16 @@ export function FullPlayer() {
               >
                 {volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
               </button>
-              <Slider thin value={volume} max={1} onChange={(v) => usePlayer.getState().setVolume(v)} ariaLabel="Громкость" />
-              <span className="w-8 text-right text-[11px] tabular-nums text-white/40">{Math.round(volume * 100)}%</span>
+              <Slider
+                thin
+                value={volume}
+                max={1}
+                onChange={(v) => usePlayer.getState().setVolume(v)}
+                ariaLabel="Громкость"
+              />
+              <span className="w-8 text-right text-[11px] tabular-nums text-white/40">
+                {Math.round(volume * 100)}%
+              </span>
             </div>
           </div>
         </motion.div>

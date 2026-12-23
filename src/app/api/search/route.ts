@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { searchUnifiedCatalog } from '@/lib/catalog';
+import { searchUnifiedCatalog, within } from '@/lib/catalog';
 import { searchRadioStations } from '@/lib/radio';
 
 export async function GET(req: NextRequest) {
@@ -12,13 +12,10 @@ export async function GET(req: NextRequest) {
   try {
     const [catalog, radio] = await Promise.all([
       searchUnifiedCatalog(q, { originalsOnly, includeIndie: true }),
-      searchRadioStations({ query: q, limit: 8 }),
+      within(searchRadioStations({ query: q, limit: 8 }), 2600, []),
     ]);
 
-    return NextResponse.json(
-      { ...catalog, radio },
-      { headers: { 'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600' } }
-    );
+    return NextResponse.json({ ...catalog, radio }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json(
       { tracks: [], artists: [], albums: [], indieTracks: [], radio: [], error: 'catalog_unavailable' },

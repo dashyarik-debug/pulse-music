@@ -9,3 +9,9 @@ android-twa/app/build/
 android-v2/.gradle/
 android-v2/app/build/
 data/uploads/
+
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+.vercel/

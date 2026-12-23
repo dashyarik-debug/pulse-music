@@ -1,4 +1,5 @@
 'use client';
+import { clientTimeout } from '@/lib/client-timeout';
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -54,9 +55,15 @@ function SearchInner() {
       abortRef.current = ctrl;
       setLoading(true);
       setFailed(false);
-      fetch(`/api/search?q=${encodeURIComponent(q)}&originals=${origOnly ? '1' : '0'}`, { signal: ctrl.signal })
-        .then((r) => r.json())
+      fetch(`/api/search?q=${encodeURIComponent(q)}&originals=${origOnly ? '1' : '0'}`, {
+        signal: clientTimeout(11000, ctrl.signal),
+      })
+        .then((r) => {
+          if (!r.ok) throw new Error('search');
+          return r.json();
+        })
         .then((res) => {
+          if (ctrl.signal.aborted) return;
           const payload: SearchPayload = {
             tracks: res.tracks ?? [],
             artists: res.artists ?? [],
@@ -68,8 +75,8 @@ function SearchInner() {
           setLoading(false);
           if (payload.tracks.length > 0 || payload.artists.length > 0) addRecentSearch(q);
         })
-        .catch((err) => {
-          if (err?.name === 'AbortError') return;
+        .catch(() => {
+          if (ctrl.signal.aborted) return;
           setLoading(false);
           setFailed(true);
           setData({ tracks: [], artists: [], albums: [], indieTracks: [], radio: [] });
@@ -79,7 +86,11 @@ function SearchInner() {
   );
 
   useEffect(() => {
-    runSearch(debounced, originalsOnly);
+    const timer = setTimeout(() => runSearch(debounced, originalsOnly), 0);
+    return () => {
+      clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [debounced, originalsOnly, runSearch]);
 
   const idle = !debounced;
@@ -175,7 +186,13 @@ function SearchInner() {
 
       <AnimatePresence mode="wait">
         {idle ? (
-          <motion.div key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="pt-4">
+          <motion.div
+            key="idle"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="pt-4"
+          >
             <div className="mb-5">
               <YoutubeSsDownloader />
             </div>
@@ -285,7 +302,11 @@ function SearchInner() {
                           <div className="grid h-[82px] w-[82px] place-items-center overflow-hidden rounded-full bg-white/[0.06] ring-2 ring-white/10 group-hover:ring-accent">
                             {a.pictureLarge || a.picture ? (
                               // eslint-disable-next-line @next/next/no-img-element
-                              <img src={a.pictureLarge ?? a.picture} alt={a.name} className="h-full w-full object-cover" />
+                              <img
+                                src={a.pictureLarge ?? a.picture}
+                                alt={a.name}
+                                className="h-full w-full object-cover"
+                              />
                             ) : (
                               <Users size={24} className="text-white/30" />
                             )}

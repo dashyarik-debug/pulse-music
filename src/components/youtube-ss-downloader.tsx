@@ -1,9 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2, Download, Loader2, Play, Sparkles } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Play } from 'lucide-react';
 import { downloadYoutubeLinkToApp } from '@/lib/download';
-import { extractYoutubeVideoId, toSsYoutubeUrl } from '@/lib/ss-youtube';
 import { usePlayer } from '@/store/app';
 import type { Track } from '@/lib/types';
 
@@ -21,8 +20,6 @@ export function YoutubeSsDownloader({
   const [lastTrack, setLastTrack] = useState<Track | null>(null);
 
   const effectiveInput = input || initialValue;
-  const videoId = extractYoutubeVideoId(effectiveInput);
-  const autoSsUrl = toSsYoutubeUrl(effectiveInput);
 
   const handleDownload = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -47,11 +44,10 @@ export function YoutubeSsDownloader({
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-extrabold leading-tight text-white">
-            Скачать трек с YouTube в приложение <span className="text-accent">(авто-ss)</span>
+            Скачать трек с YouTube в приложение
           </p>
           <p className="mt-0.5 text-xs leading-relaxed text-white/55">
-            Вставь ссылку YouTube или название песни — приложение само подставит <code className="text-accent">ss</code> перед{' '}
-            <code className="text-white/75">youtube.com</code> и скачает полный трек внутрь Pulse.
+            Вставь ссылку или название песни. Сохраняй только те записи, на скачивание которых у тебя есть разрешение.
           </p>
         </div>
       </div>
@@ -83,15 +79,8 @@ export function YoutubeSsDownloader({
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-xs font-black text-black transition-transform active:scale-[0.98] disabled:opacity-45"
         >
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} strokeWidth={2.6} />}
-          {busy ? 'Авто-ss конвертация и скачивание…' : 'Скачать этот трек с YouTube в приложение'}
+          {busy ? 'Подготовка записи…' : 'Скачать этот трек с YouTube в приложение'}
         </button>
-      )}
-
-      {videoId && autoSsUrl && (
-        <div className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-accent/20 bg-black/35 px-3 py-1.5 font-mono text-[11px] text-accent">
-          <Sparkles size={12} className="shrink-0" />
-          <span className="truncate">Авто-ss: {autoSsUrl}</span>
-        </div>
       )}
 
       {lastTrack && (

@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fitsDuration, isAlternate, studioScore } from '../src/lib/studio.ts';
+import { byteRange } from '../streaming/range.mjs';
+import { usePlayer } from '../src/store/app.ts';
+const aic = { artist: 'Alice in Chains', title: 'Nutshell', duration: 256 };
+const nbhd = { artist: 'The Neighbourhood', title: 'Hula Girl', duration: 245 };
+test('Official audio outranks incorrect artists and live versions', () => {
+  assert.ok(studioScore(aic, 'Alice In Chains - Nutshell (Official Audio)', 'Alice In Chains', 261) > 0);
+  assert.equal(studioScore(aic, 'Nutshell', 'Alice In Chains Covers', 256), -1);
+  assert.equal(studioScore(aic, 'Nutshell', 'Not Alice In Chains', 256), -1);
+  assert.equal(studioScore(aic, 'Nutshell (Live)', 'Alice In Chains - Topic', 256), -1);
+  assert.equal(studioScore(aic, 'Nutshell II', 'Alice In Chains - Topic', 256), -1);
+});
+test('ultraSOUND • reject long clip, accept duration-matched lyric video', () => {
+  assert.ok(studioScore(nbhd, 'The Neighbourhood - Hula Girl (Official Lyric Video)', nbhd.artist, 245) > 0);
+  assert.equal(studioScore(nbhd, 'The Neighbourhood - Hula Girl (Official Music Video)', nbhd.artist, 310), -1);
+  assert.ok(studioScore(nbhd, 'Hula Girl', nbhd.artist + ' - Topic', 245) > 100);
+});
+test('reject alternates, including markers in Cyrillic', () => {
+  for (const marker of [
+    'Live',
+    'live at Reading',
+    'кавер',
+    'ремикс',
+    'cover',
+    'кавер-версия',
+    'slowed + reverb',
+    'Radio Edit',
+    'sped up',
+    'tribute',
+    'концерт',
+    'Demo',
+    'Remix',
+    'preview',
+    'unplugged',
+    'acoustic',
+    '8D',
+    'instrumental',
+  ]) {
+    assert.equal(isAlternate('Nutshell (' + marker + ')'), true, marker);
+  }
+  assert.equal(isAlternate('Would? (2022 Remaster)', 'Alive'), false);
+});
+test('reject truncated, preview and invalid lengths', () => {
+  for (const duration of [NaN, Infinity, -5, 0, 30, 138, 260]) assert.equal(fitsDuration(duration, 245), false);
+  assert.ok(fitsDuration(244.98, 245));
+});
+test('Range handles Safari probe, suffix, open end and 416', () => {
+  assert.deepEqual(byteRange(null, 100), { start: 0, end: 99, status: 200 });
+  assert.deepEqual(byteRange('bytes=0-1', 100), { start: 0, end: 1, status: 206 });
+  assert.deepEqual(byteRange('bytes=-8', 100), { start: 92, end: 99, status: 206 });
+  assert.deepEqual(byteRange('bytes=80-', 100), { start: 80, end: 99, status: 206 });
+  for (const header of ['bytes=-', 'bytes=8-5', 'bytes=100-', 'bytes=0-1,5-9', 'bytes=-0'])
+    assert.equal(byteRange(header, 100), null);
+});
+const state = usePlayer.getState;
+test('end of single song, repeat and bounded seek', () => {
+  state().playTrack({ ...aic, id: 'dz_1' });
+  state().seek(600);
+  assert.equal(state().pendingSeek, 256);
+  state().next({ auto: true });
+  assert.equal(state().playing, false);
+  state().cycleRepeat();
+  state().next({ auto: true });
+  assert.equal(state().playing, true);
+  state().cycleRepeat();
+  state().cycleRepeat();
+  state().stop();
+});
+test('shuffle visits each queue entry exactly once', () => {
+  const queue = Array.from({ length: 10 }, (_, i) => ({ ...nbhd, id: 'it_' + i }));
+  state().playTracks(queue, 0, { shuffle: true });
+  const visited = new Set();
+  for (let n = 0; n < 10; n++) {
+    visited.add(state().index);
+    state().next({ auto: true });
+  }
+  assert.equal(visited.size, 10);
+  assert.equal(state().playing, false);
+  state().stop();
+});
+test('manifest and Apple icons exist with the declared pixel sizes', () => {
+  const data = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'));
+  assert.equal(data.display, 'standalone');
+  assert.equal(data.start_url, '/');
+  for (const icon of [...data.icons, { src: '/icons/apple-touch-icon.png', sizes: '180x180' }]) {
+    const png = readFileSync('public' + icon.src);
+    assert.equal(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20), icon.sizes);
+  }
+});

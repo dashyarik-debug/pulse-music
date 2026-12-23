@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { trackResolutions } from '@/db/schema';
-import { invalidateCachedAudio } from '@/lib/audio-extractor';
 import { extractYoutubeId, resolveOfficialFullTrack } from '@/lib/catalog';
 
+export const maxDuration = 100;
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -14,7 +14,15 @@ export async function GET(req: NextRequest) {
   const duration = Math.max(0, Math.round(Number(sp.get('duration')) || 0));
   const isrc = (sp.get('isrc') ?? '').trim() || undefined;
 
-  if (!trackId || !title) {
+  if (
+    !/^(dz|it)_\d+$/.test(trackId) ||
+    !artist ||
+    !title ||
+    title.length > 250 ||
+    artist.length > 200 ||
+    duration <= 35 ||
+    duration > 1800
+  ) {
     return NextResponse.json(
       { youtubeId: null, youtubeCandidates: [], directAudioUrl: null, source: 'invalid', versionLabel: null },
       { status: 400 }
@@ -26,6 +34,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!process.env.DATABASE_URL) return Response.json({ error: 'База данных не подключена' }, { status: 503 });
   try {
     const body = (await req.json()) as {
       trackId?: string;
@@ -39,23 +48,31 @@ export async function POST(req: NextRequest) {
     }
 
     if (!rawUrl) {
-      await invalidateCachedAudio(trackId);
       await db
         .insert(trackResolutions)
         .values({ trackId, youtubeId: null, youtubeCandidates: [], directAudioUrl: null, source: 'cleared' })
         .onConflictDoUpdate({
           target: trackResolutions.trackId,
-          set: { youtubeId: null, youtubeCandidates: [], directAudioUrl: null, source: 'cleared', updatedAt: new Date() },
+          set: {
+            youtubeId: null,
+            youtubeCandidates: [],
+            directAudioUrl: null,
+            source: 'cleared',
+            updatedAt: new Date(),
+          },
         });
       return NextResponse.json({ ok: true, youtubeId: null, youtubeCandidates: [], directAudioUrl: null });
     }
 
     const ytId = extractYoutubeId(rawUrl);
-    const isDirectHttp = !ytId && /^https?:\/\/\S+/i.test(rawUrl);
+    const isDirectHttp = !ytId && /^https:\/\/\S+/i.test(rawUrl);
 
     if (!ytId && !isDirectHttp) {
       return NextResponse.json(
-        { error: 'Укажи ссылку на YouTube (youtube.com / youtu.be) или прямую ссылку на полный аудиофайл (MP3/M4A/FLAC)' },
+        {
+          error:
+            'Укажи ссылку на YouTube (youtube.com / youtu.be) или прямую ссылку на полный аудиофайл (MP3/M4A/FLAC)',
+        },
         { status: 400 }
       );
     }
@@ -64,7 +81,6 @@ export async function POST(req: NextRequest) {
     const youtubeCandidates = ytId ? [ytId] : [];
     const directAudioUrl = isDirectHttp ? rawUrl : null;
 
-    await invalidateCachedAudio(trackId);
     await db
       .insert(trackResolutions)
       .values({ trackId, youtubeId, youtubeCandidates, directAudioUrl, source: 'user' })

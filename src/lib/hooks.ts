@@ -1,13 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 /** True only after the component has mounted on the client (avoids SSR mismatch with persisted state). */
 export function useMounted(): boolean {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  return mounted;
+  return useSyncExternalStore(subscribe, () => true, () => false);
 }
+function subscribe() { return () => {}; }
 
 /** Debounce a changing value. */
 export function useDebounced<T>(value: T, delay = 350): T {
