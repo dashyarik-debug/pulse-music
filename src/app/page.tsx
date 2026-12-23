@@ -8,6 +8,7 @@ import { ArrowUpRight, AudioLines, Play, Radio, RefreshCw, Upload } from 'lucide
 import type { ArtistSummary, Track } from '@/lib/types';
 import { TurboShield } from '@/components/turbo-shield';
 import { GENRES } from '@/lib/genres';
+import { rememberStreams } from '@/lib/playback';
 import { usePlayer } from '@/store/app';
 import { ArtImage } from '@/components/art-image';
 import { ForYouSection } from '@/components/for-you-section';
@@ -25,9 +26,11 @@ export default function HomePage() {
   const [error, setError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const hero = russiaTop?.[0] ?? globalTop?.[0];
+  const [rotation, setRotation] = useState<Track[] | null>(null);
+  const featured = rotation?.length ? rotation : uploaded.filter((t) => t.isFullAudio);
+  const hero = featured[0];
   const isHeroPlaying = usePlayer((s) =>
-    Boolean(s.playing && s.index >= 0 && hero && s.queue[s.index]?.id === hero.id)
+    Boolean(s.playing && s.index >= 0 && hero && s.queue[s.index]?.id === hero.id),
   );
   const currentPlayingId = usePlayer((s) => (s.index >= 0 ? s.queue[s.index]?.id : undefined));
   const playing = usePlayer((s) => s.playing);
@@ -41,6 +44,16 @@ export default function HomePage() {
     };
     window.addEventListener('online', reload);
     const ctrl = new AbortController();
+    void fetch('/api/listen', { signal: clientTimeout(6000, ctrl.signal) })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!alive) return;
+        rememberStreams(data.streams || {});
+        setRotation(data.tracks || []);
+      })
+      .catch(() => {
+        if (alive) setRotation([]);
+      });
     fetch('/api/trending?limit=16', { signal: clientTimeout(8500, ctrl.signal) })
       .then((r) => r.json())
       .then((data) => {
@@ -69,7 +82,10 @@ export default function HomePage() {
         className="sticky top-0 z-30 -mx-4 flex items-center justify-between bg-[#08080d]/85 px-4 pb-3 pt-4 backdrop-blur-xl"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)' }}
       >
-        <Link href="/" className="flex items-center gap-1.5 text-[24px] font-black tracking-tighter text-white">
+        <Link
+          href="/"
+          className="flex items-center gap-1.5 text-[24px] font-black tracking-tighter text-white"
+        >
           <AudioLines className="text-accent" size={28} strokeWidth={3} />
           Pulse
         </Link>
@@ -120,7 +136,7 @@ export default function HomePage() {
       ) : null}
 
       {/* Hero original hit */}
-      {!error && (
+      {(hero || !rotation) && (
         <section className="pt-4">
           {hero ? (
             <motion.button
@@ -131,7 +147,7 @@ export default function HomePage() {
               onClick={() =>
                 isHeroPlaying
                   ? usePlayer.getState().togglePlay()
-                  : usePlayer.getState().playTracks(russiaTop?.length ? russiaTop : [hero], 0)
+                  : usePlayer.getState().playTracks(featured, 0)
               }
               className="feature group relative isolate flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] p-5 text-left sm:p-9"
             >
@@ -144,7 +160,7 @@ export default function HomePage() {
               <div className="min-w-0">
                 <p className="mb-4 flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[.18em] text-accent">
                   <AudioLines size={16} />
-                  Хит дня
+                  {hero.source === 'audius' ? 'Audius · Трек дня' : 'Моя музыка'}
                 </p>
                 <span className="line-clamp-2 break-words text-[clamp(22px,5vw,48px)] font-extrabold leading-[1.05] tracking-tight">
                   {hero.title}
@@ -167,6 +183,19 @@ export default function HomePage() {
         </section>
       )}
 
+      {rotation && rotation.length > 1 && (
+        <section className="pt-6">
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-lg font-bold tracking-tight">Слушать сейчас</h2>
+            <span className="text-xs font-medium text-accent">Audius</span>
+          </div>
+          <div className="-mx-2">
+            {rotation.slice(1, 6).map((t, i) => (
+              <TrackRow key={t.id} track={t} queue={rotation} index={i + 1} />
+            ))}
+          </div>
+        </section>
+      )}
       {/* Personalized «Для тебя» recommendations (likes + downloads + listening history) */}
       <ForYouSection />
 
@@ -258,7 +287,9 @@ export default function HomePage() {
         <section className="pt-7">
           <div className="mb-3 flex items-end justify-between">
             <div>
-              <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Прямой эфир 24/7</h2>
+              <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
+                Прямой эфир 24/7
+              </h2>
               <p className="text-xs text-white/45">Радиостанции</p>
             </div>
             <Link href="/radio" className="flex items-center gap-0.5 text-xs font-semibold text-accent">

@@ -15,7 +15,10 @@ test('Official audio outranks incorrect artists and live versions', () => {
 });
 test('ultraSOUND • reject long clip, accept duration-matched lyric video', () => {
   assert.ok(studioScore(nbhd, 'The Neighbourhood - Hula Girl (Official Lyric Video)', nbhd.artist, 245) > 0);
-  assert.equal(studioScore(nbhd, 'The Neighbourhood - Hula Girl (Official Music Video)', nbhd.artist, 310), -1);
+  assert.equal(
+    studioScore(nbhd, 'The Neighbourhood - Hula Girl (Official Music Video)', nbhd.artist, 310),
+    -1,
+  );
   assert.ok(studioScore(nbhd, 'Hula Girl', nbhd.artist + ' - Topic', 245) > 100);
 });
 test('reject alternates, including markers in Cyrillic', () => {
@@ -44,7 +47,8 @@ test('reject alternates, including markers in Cyrillic', () => {
   assert.equal(isAlternate('Would? (2022 Remaster)', 'Alive'), false);
 });
 test('reject truncated, preview and invalid lengths', () => {
-  for (const duration of [NaN, Infinity, -5, 0, 30, 138, 260]) assert.equal(fitsDuration(duration, 245), false);
+  for (const duration of [NaN, Infinity, -5, 0, 30, 138, 260])
+    assert.equal(fitsDuration(duration, 245), false);
   assert.ok(fitsDuration(244.98, 245));
 });
 test('Range handles Safari probe, suffix, open end and 416', () => {
@@ -89,4 +93,37 @@ test('manifest and Apple icons exist with the declared pixel sizes', () => {
     const png = readFileSync('public' + icon.src);
     assert.equal(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20), icon.sizes);
   }
+});
+
+import { openStream, canDownload } from '../src/lib/access.ts';
+import { rememberStreams, audioSource } from '../src/lib/playback.ts';
+test('do not assume streaming or download permission', () => {
+  const t = {
+    access: { stream: true, download: true },
+    is_streamable: true,
+    is_available: true,
+    is_stream_gated: false,
+  };
+  assert.ok(openStream(t));
+  assert.equal(canDownload(t), false);
+  for (const props of [
+    { access: {} },
+    { stream_conditions: { price: 1 } },
+    { is_unlisted: true },
+    { is_stream_gated: true },
+    { is_available: false },
+    { remix_of: { tracks: [1] } },
+  ])
+    assert.equal(openStream({ ...t, ...props }), false);
+});
+test('ephemeral stream links have a stable public fallback and never override user files', () => {
+  const t = { id: 'au_A123', source: 'audius' };
+  rememberStreams({ au_A123: 'https://cdn.example/tracks/cidstream/a' });
+  assert.equal(audioSource(t), 'https://cdn.example/tracks/cidstream/a');
+  assert.equal(audioSource(t, true), 'https://api.audius.co/v1/tracks/A123/stream');
+  assert.equal(
+    audioSource({ id: 'it_3', directAudioUrl: 'https://music.example/audio.mp3' }),
+    'https://music.example/audio.mp3',
+  );
+  assert.equal(audioSource({ id: 'it_4', youtubeId: '123456789ab' }), null);
 });

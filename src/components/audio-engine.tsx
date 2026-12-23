@@ -1,5 +1,5 @@
 'use client';
-import { clientTimeout } from '@/lib/client-timeout';
+import { audioSource, playableId } from '@/lib/playback';
 
 import { fitsDuration, isAlternate } from '@/lib/studio';
 import { useEffect, useRef } from 'react';
@@ -36,7 +36,7 @@ declare global {
             onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
             onError?: (e: { data: number }) => void;
           };
-        }
+        },
       ) => YTPlayerInstance;
       PlayerState?: { ENDED: number; PLAYING: number; PAUSED: number; BUFFERING: number };
     };
@@ -79,7 +79,9 @@ function query(track: Track) {
   return params;
 }
 function stream(track: Track, extra = '') {
-  return '/api/stream/' + encodeURIComponent(track.id) + '?' + query(track) + extra;
+  return (
+    audioSource(track, !!extra) ?? '/api/stream/' + encodeURIComponent(track.id) + '?' + query(track) + extra
+  );
 }
 const catalog = (song: Track) => /^(it|dz)_/.test(song.id);
 function inVideo() {
@@ -131,16 +133,14 @@ export function AudioEngine() {
       /* optional */
     }
     let generation = 0,
-      started = 0,
       lastProgress = 0,
       lastPosition = 0,
       retry = 0;
     let objectURL = '',
       logged = false,
       broken = false,
-      attemptedVideo = false,
       sourceReady = false;
-    let resolver: AbortController | undefined;
+
     let resume = 0;
     const revoke = () => {
       if (objectURL) URL.revokeObjectURL(objectURL);
@@ -151,20 +151,25 @@ export function AudioEngine() {
         broken = true;
         return;
       }
-      if (!state().playing) return;
+      if (!state().playing || broken) return;
       broken = true;
       audio.pause();
       if (!navigator.onLine) {
         pausedWith('Нет сети. Открой скачанные треки.');
         return;
       }
-      if (!attemptedVideo && !document.hidden && !useTurbo.getState().enabled && state().activeYoutubeId) {
-        attemptedVideo = true;
-        usePlayer.setState({ expanded: true, videoViewMode: 'video', resolvingFull: true, playbackError: null });
+      const song = state().currentTrack();
+      if (song && playableId(song) && retry === 0 && !objectURL && audio.src !== stream(song, '&retry=1')) {
+        retry++;
+        resume = state().currentTime;
+        connect(stream(song, '&retry=1'));
         return;
       }
-      if (resolver && !attemptedVideo && Date.now() - started < 12000) return;
-      pausedWith('Полная запись недоступна. Нажми ▶ для повтора.');
+      pausedWith(
+        song && catalog(song)
+          ? 'Нет доступной записи. Добавь свой аудиофайл.'
+          : 'Аудио недоступно. Нажми ▶ для повтора.',
+      );
     };
     const play = () => {
       if (!state().playing || !sourceReady || inVideo()) return;
@@ -176,7 +181,8 @@ export function AudioEngine() {
       });
     };
     function connect(url: string) {
-      started = lastProgress = Date.now();
+      generation++;
+      lastProgress = Date.now();
       sourceReady = true;
       broken = false;
       audio.src = url;
@@ -185,19 +191,18 @@ export function AudioEngine() {
     }
     function load(song?: Track) {
       const ticket = ++generation;
-      resolver?.abort();
-      resolver = undefined;
+
       sourceReady = false;
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
       revoke();
       broken = false;
-      attemptedVideo = false;
+
       logged = false;
       retry = 0;
       resume = 0;
-      started = lastProgress = Date.now();
+      lastProgress = Date.now();
       if (!song) {
         if (session) {
           session.metadata = null;
@@ -213,22 +218,10 @@ export function AudioEngine() {
         pausedWith('Требуется полная студийная версия');
         return;
       }
-      if (catalog(song) && navigator.onLine && !useLibrary.getState().downloads[song.id]) {
-        resolver = new AbortController();
-        const signal = clientTimeout(11000, resolver.signal);
-        void fetch('/api/resolve?' + query(song), { signal })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (ticket === generation && data?.youtubeCandidates?.length)
-              state().setYoutubeResolution(data.youtubeCandidates);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (ticket !== generation) return;
-            resolver = undefined;
-            if (broken) failure();
-          });
-      }
+      if (song.youtubeId)
+        state().setYoutubeResolution(
+          song.youtubeCandidates?.length ? song.youtubeCandidates : [song.youtubeId],
+        );
       if (!song.isLive && useLibrary.getState().downloads[song.id]) {
         void idbGetTrack(song.id)
           .catch(() => undefined)
@@ -301,6 +294,7 @@ export function AudioEngine() {
       if (audio.error && sourceReady && !broken) failure();
     };
     audio.onplaying = () => {
+      if (audio.paused || !sourceReady) return;
       if (inVideo() || broken || !state().playing) {
         audio.pause();
         return;
@@ -332,7 +326,12 @@ export function AudioEngine() {
     audio.onended = () => {
       if (!audio.ended || inVideo() || broken) return;
       const song = state().currentTrack();
-      if (song && catalog(song) && !fitsDuration(audio.currentTime, song.duration)) return failure();
+      if (
+        song &&
+        (catalog(song) || song.source === 'audius') &&
+        !fitsDuration(audio.currentTime, song.duration)
+      )
+        return failure();
       if (state().repeat === 'one') {
         audio.currentTime = 0;
         play();
@@ -354,7 +353,6 @@ export function AudioEngine() {
         const videoMode = inVideo();
         if (videoMode || !s.playing) audio.pause();
         if (videoMode) {
-          attemptedVideo = true;
           if (s.playing) yt.current?.playVideo();
           else yt.current?.pauseVideo();
         } else if (s.playing) {
@@ -374,35 +372,35 @@ export function AudioEngine() {
         }
         if (!s.playing && s.resolvingFull) s.setResolvingFull(false);
       }
-      if (session && (changed || s.playing !== old.playing))
-        session.playbackState = state().playing ? 'playing' : 'paused';
+      if (session && (changed || s.playing !== old.playing)) {
+        try {
+          session.playbackState = state().playing ? 'playing' : 'paused';
+        } catch {}
+      }
     });
     const check = () => {
       if (!state().playing || inVideo()) return;
       const song = state().currentTrack();
       if (!song) return;
       const delay = Date.now() - lastProgress;
-      if (broken) {
-        failure();
-        return;
-      }
+      if (broken) return;
       if (
         !logged &&
-        delay > 12500 &&
-        state().activeYoutubeId &&
-        !attemptedVideo &&
-        !document.hidden &&
-        !useTurbo.getState().enabled
+        delay > 4200 &&
+        !retry &&
+        !objectURL &&
+        playableId(song) &&
+        audio.src !== stream(song, '&retry=1')
       ) {
-        attemptedVideo = true;
-        usePlayer.setState({ expanded: true, videoViewMode: 'video', resolvingFull: true });
+        retry++;
+        connect(stream(song, '&retry=1'));
         return;
       }
       if (logged && delay > 14000 && retry === 0 && !objectURL) {
         retry++;
         resume = state().currentTime;
         connect(stream(song, '&retry=1'));
-      } else if (delay > (logged ? 22000 : 85000)) failure();
+      } else if (delay > (logged ? 18000 : 11000)) failure();
     };
     const watchdog = window.setInterval(check, 1200);
     const online = () => {
@@ -410,7 +408,10 @@ export function AudioEngine() {
     };
     window.addEventListener('online', online);
     const visibility = () => {
-      if (document.hidden && state().videoViewMode === 'video') state().setVideoViewMode('cover');
+      if (document.hidden && state().videoViewMode === 'video') {
+        state().setPlaying(false);
+        state().setVideoViewMode('cover');
+      }
       if (!document.hidden && state().playing && !inVideo()) check();
     };
     document.addEventListener('visibilitychange', visibility);
@@ -433,13 +434,39 @@ export function AudioEngine() {
       }
     };
     bind();
+    // Desktop keyboards without media keys. Never intercept typing or native controls.
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        !state().currentTrack() ||
+        e.repeat ||
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        (e.target instanceof Element &&
+          e.target.closest('button,a,input,select,textarea,[contenteditable],[role=button]'))
+      )
+        return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        state().togglePlay();
+      } else if (e.shiftKey && e.code === 'ArrowRight') {
+        e.preventDefault();
+        state().next();
+      } else if (e.shiftKey && e.code === 'ArrowLeft') {
+        e.preventDefault();
+        state().prev();
+      }
+    };
+    window.addEventListener('keydown', onKey);
     setVolume(state().volume);
     if (state().currentTrack()) load(state().currentTrack());
     return () => {
       generation++;
-      resolver?.abort();
+
       unsubscribe();
       bind(true);
+      window.removeEventListener('keydown', onKey);
       clearInterval(watchdog);
       window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visibility);
@@ -476,19 +503,24 @@ export function AudioEngine() {
     if (
       !next ||
       next.id === track?.id ||
-      !catalog(next) ||
       !navigator.onLine ||
-      useLibrary.getState().downloads[next.id]
+      next.isLive ||
+      useLibrary.getState().downloads[next.id] ||
+      (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
     )
       return;
-    if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
-    const ctrl = new AbortController();
+    const url = audioSource(next);
+    if (!url || !playableId(next)) return;
+    const probe = new Audio();
     const timer = setTimeout(() => {
-      void fetch(stream(next, '&warm=1'), { signal: ctrl.signal }).catch(() => {});
-    }, 5000);
+      if (document.hidden || inVideo() || !state().playing || state().resolvingFull) return;
+      probe.preload = 'metadata';
+      probe.src = url;
+    }, 2200);
     return () => {
       clearTimeout(timer);
-      ctrl.abort();
+      probe.removeAttribute('src');
+      probe.load();
     };
   }, [next, track?.id]);
 
@@ -530,7 +562,12 @@ export function AudioEngine() {
           videoId: video,
           width: '100%',
           height: '100%',
-          playerVars: { playsinline: 1, start: Math.floor(state().currentTime), origin: location.origin, rel: 0 },
+          playerVars: {
+            playsinline: 1,
+            start: Math.floor(state().currentTime),
+            origin: location.origin,
+            rel: 0,
+          },
           events: {
             onReady: (e) => {
               if (closed) return;

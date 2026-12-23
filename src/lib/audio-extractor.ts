@@ -19,7 +19,7 @@ export async function renderAudio(
   params: URLSearchParams,
   range: string | null,
   warm = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ) {
   const base = renderBase();
   const token = process.env.STREAM_API_TOKEN;
@@ -45,7 +45,7 @@ export async function renderAudio(
       )
         return res;
       await res.body?.cancel();
-      if (res.status === 400 || res.status === 401 || res.status === 422 || i === 1)
+      if (res.status === 400 || res.status === 401 || res.status === 422 || res.status === 424 || i === 1)
         return new Response(null, { status: res.ok ? 502 : res.status });
     } catch {
       if (signal?.aborted || Date.now() >= stop || i === 1) break;
@@ -67,7 +67,7 @@ export async function extractFullTrackViaSsYoutube(input: string) {
     buffer: Buffer.from(await res.arrayBuffer()),
     ...parseYoutubeTrackMeta(
       decodeURIComponent(res.headers.get('x-title') || ''),
-      decodeURIComponent(res.headers.get('x-artist') || '')
+      decodeURIComponent(res.headers.get('x-artist') || ''),
     ),
     duration: Math.round(Number(res.headers.get('x-duration'))),
     artworkUrl: 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg',

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { usePlayer } from '@/store/app';
+import { useLibrary, usePlayer } from '@/store/app';
 import { formatDuration } from '@/lib/format';
 import { ArtImage } from './art-image';
 import { LikeButton } from './like-button';
@@ -36,6 +36,7 @@ export function TrackRow({
   showIndex?: number;
 }) {
   const isCurrent = usePlayer((s) => s.index >= 0 && s.queue[s.index]?.id === track.id);
+  const saved = useLibrary((s) => Boolean(s.downloads[track.id]));
   const playing = usePlayer((s) => s.playing);
 
   const handlePlay = () => {
@@ -55,7 +56,7 @@ export function TrackRow({
       tabIndex={0}
       onClick={handlePlay}
       onKeyDown={(e) => {
-        if (e.target===e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           handlePlay();
         }
@@ -84,9 +85,19 @@ export function TrackRow({
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <p className={`truncate text-[15px] font-semibold leading-tight ${isCurrent ? 'text-accent' : 'text-white'}`}>
+          <p
+            className={`truncate text-[15px] font-semibold leading-tight ${isCurrent ? 'text-accent' : 'text-white'}`}
+          >
             {track.title}
           </p>
+          {!saved && !track.isFullAudio && !track.directAudioUrl && !track.isLive && (
+            <span
+              className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-white/55"
+              title="Поиск доступной записи при запуске"
+            >
+              Каталог
+            </span>
+          )}
           {track.explicit && (
             <span className="shrink-0 rounded bg-white/15 px-1 py-0.5 text-[9px] font-black uppercase leading-none text-white/65">
               E
@@ -100,9 +111,9 @@ export function TrackRow({
               {track.versionLabel}
             </span>
           )}
-          {(track.source === 'upload' || track.source === 'audius' || track.directAudioUrl) && !track.isLive && (
+          {(saved || track.isFullAudio || track.directAudioUrl) && !track.isLive && (
             <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase leading-none text-accent">
-              MP3
+              {saved ? 'Офлайн' : 'Аудио'}
             </span>
           )}
         </div>

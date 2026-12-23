@@ -48,17 +48,20 @@ async function search(song) {
     const raw = await execute(
       'yt-dlp',
       [...yt, '--flat-playlist', '-J', '--', 'ytsearch10:' + query],
-      10500
+      10500,
     ).catch(() => null);
     if (!raw) continue;
     const matches = (JSON.parse(raw).entries || []).filter(
-      (v) => v && idPattern.test(v.id) && !v.is_live && rank(song, v) >= 0
+      (v) => v && idPattern.test(v.id) && !v.is_live && rank(song, v) >= 0,
     );
     if (matches.length) return matches.sort((a, b) => rank(song, b) - rank(song, a)).map((v) => v.id);
   }
   return [];
 }
+// Limit repeat work for the same recording when the source explicitly requires sign-in.
+const restricted = new Map();
 async function produce(song, videoId) {
+  let denied = false;
   const choices = videoId ? [videoId] : await search(song);
   for (const id of choices.slice(0, 2)) {
     const dir = await mkdtemp(join(tmpdir(), 'pulse-'));
@@ -82,7 +85,7 @@ async function produce(song, videoId) {
           '--',
           'https://www.youtube.com/watch?v=' + id,
         ],
-        22500
+        22500,
       );
       const data = JSON.parse(raw.trim());
       const artist = data.channel || data.uploader || '';
@@ -105,10 +108,14 @@ async function produce(song, videoId) {
           '+faststart',
           file,
         ],
-        20000
+        20000,
       );
       const seconds = Number(
-        await execute('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], 4000)
+        await execute(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file],
+          4000,
+        ),
       );
       if (
         !fitsDuration(seconds, song.duration || Number(data.duration)) ||
@@ -117,15 +124,29 @@ async function produce(song, videoId) {
         throw new Error('duration');
       await rm(input, { force: true });
       const { size } = await stat(file);
-      return { id, file, dir, size, seconds, artist, title: data.title, expires: Date.now() + 3600000, users: 0 };
+      return {
+        id,
+        file,
+        dir,
+        size,
+        seconds,
+        artist,
+        title: data.title,
+        expires: Date.now() + 3600000,
+        users: 0,
+      };
     } catch (error) {
-      console.warn('Media unavailable', failureKind(error));
+      const kind = failureKind(error);
+      if (kind === 'source-auth-required' || kind === 'source-restricted') denied = true;
+      console.warn('Media unavailable', kind);
       await rm(dir, { recursive: true, force: true });
     }
   }
+  if (denied) throw new Error('restricted');
   return null;
 }
 function prune() {
+  for (const [key, until] of restricted) if (until <= Date.now()) restricted.delete(key);
   let total = Array.from(cache.values()).reduce((size, x) => size + x.size, 0);
   for (const [key, item] of cache) {
     if (item.users || (item.expires > Date.now() && total < 240 * 1024 * 1024 && cache.size <= 32)) continue;
@@ -162,6 +183,7 @@ async function serve(req, res) {
   )
     return end(422);
   const key = JSON.stringify([song, videoId]);
+  if (restricted.get(key) > Date.now()) return end(424);
   let item = cache.get(key);
   if (!item) {
     if (!pending.has(key)) {
@@ -173,12 +195,18 @@ async function serve(req, res) {
             if (result) cache.set(key, result);
             return result;
           })
-          .finally(() => pending.delete(key))
+          .catch((error) => {
+            if (error.message !== 'restricted') throw error;
+            if (restricted.size >= 256) restricted.delete(restricted.keys().next().value);
+            restricted.set(key, Date.now() + 90000);
+            return null;
+          })
+          .finally(() => pending.delete(key)),
       );
     }
     item = await pending.get(key);
   }
-  if (!item) return end(404);
+  if (!item) return end(restricted.has(key) ? 424 : 404);
   if (res.destroyed) return;
   const range = byteRange(req.headers.range, item.size);
   res.setHeader('Accept-Ranges', 'bytes');

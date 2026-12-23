@@ -82,7 +82,7 @@ function SearchInner() {
           setData({ tracks: [], artists: [], albums: [], indieTracks: [], radio: [] });
         });
     },
-    [addRecentSearch]
+    [addRecentSearch],
   );
 
   useEffect(() => {
@@ -95,7 +95,11 @@ function SearchInner() {
 
   const idle = !debounced;
   const totalFound = data
-    ? data.tracks.length + data.artists.length + data.albums.length + data.indieTracks.length + data.radio.length
+    ? data.tracks.length +
+      data.artists.length +
+      data.albums.length +
+      data.indieTracks.length +
+      data.radio.length
     : 0;
 
   return (
@@ -105,7 +109,9 @@ function SearchInner() {
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)' }}
       >
         <div className="flex items-center justify-between gap-2">
-          <h1 className="font-display text-[25px] font-bold leading-tight tracking-tight text-white">Поиск</h1>
+          <h1 className="font-display text-[25px] font-bold leading-tight tracking-tight text-white">
+            Поиск
+          </h1>
           <button
             type="button"
             onClick={() => setOriginalsOnly((v) => !v)}
@@ -163,7 +169,7 @@ function SearchInner() {
                 { id: 'tracks', label: `Оригиналы${data ? ` · ${data.tracks.length}` : ''}` },
                 { id: 'artists', label: `Артисты${data ? ` · ${data.artists.length}` : ''}` },
                 { id: 'albums', label: `Альбомы${data ? ` · ${data.albums.length}` : ''}` },
-                { id: 'indie', label: `Свободные MP3${data ? ` · ${data.indieTracks.length}` : ''}` },
+                { id: 'indie', label: `Аудио${data ? ` · ${data.indieTracks.length}` : ''}` },
                 { id: 'radio', label: `Радио${data ? ` · ${data.radio.length}` : ''}` },
               ] as const
             ).map((t) => (
@@ -321,6 +327,20 @@ function SearchInner() {
                 )}
 
                 {/* Original Studio Tracks */}
+                {(tab === 'all' || tab === 'indie') && data.indieTracks.length > 0 && (
+                  <section>
+                    <h2 className="mb-1.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">
+                      Слушать на Audius ({data.indieTracks.length})
+                    </h2>
+                    <div className="-mx-2">
+                      {(tab === 'all' ? data.indieTracks.slice(0, 6) : data.indieTracks).map((t, i) => (
+                        <TrackRow key={`${t.id}-${i}`} track={t} queue={data.indieTracks} index={i} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Live Radio matches */}
                 {(tab === 'all' || tab === 'tracks') && data.tracks.length > 0 && (
                   <section>
                     <div className="mb-1.5 flex items-center justify-between">
@@ -340,7 +360,9 @@ function SearchInner() {
                 {/* Studio Albums */}
                 {(tab === 'all' || tab === 'albums') && data.albums.length > 0 && (
                   <section>
-                    <h2 className="mb-2.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">Альбомы</h2>
+                    <h2 className="mb-2.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">
+                      Альбомы
+                    </h2>
                     <div className="grid grid-cols-2 gap-3">
                       {(tab === 'all' ? data.albums.slice(0, 4) : data.albums).map((al) => (
                         <Link
@@ -372,20 +394,6 @@ function SearchInner() {
                 )}
 
                 {/* Free Independent Full MP3s */}
-                {(tab === 'all' || tab === 'indie') && data.indieTracks.length > 0 && (
-                  <section>
-                    <h2 className="mb-1.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">
-                      Свободный каталог · Полные MP3 ({data.indieTracks.length})
-                    </h2>
-                    <div className="-mx-2">
-                      {(tab === 'all' ? data.indieTracks.slice(0, 6) : data.indieTracks).map((t, i) => (
-                        <TrackRow key={`${t.id}-${i}`} track={t} queue={data.indieTracks} index={i} />
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {/* Live Radio matches */}
                 {(tab === 'all' || tab === 'radio') && data.radio.length > 0 && (
                   <section>
                     <h2 className="mb-1.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">

@@ -82,6 +82,33 @@ export function FullPlayer() {
   const videoViewMode = usePlayer((s) => s.videoViewMode);
   const playbackError = usePlayer((s) => s.playbackError);
 
+  const [findingClip, setFindingClip] = useState(false);
+  const localCopy = useLibrary((s) => !!track && !!s.downloads[track.id]);
+  const findClip = async () => {
+    if (!track || findingClip) return;
+    const nonce = usePlayer.getState().streamNonce;
+    setFindingClip(true);
+    try {
+      const params = new URLSearchParams({
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        duration: String(track.duration),
+      });
+      const r = await fetch('/api/resolve?' + params, { signal: AbortSignal.timeout(14000) });
+      const data = await r.json();
+      const player = usePlayer.getState();
+      if (player.streamNonce !== nonce) return;
+      if (!r.ok || !data.youtubeCandidates?.length) throw new Error();
+      player.setYoutubeResolution(data.youtubeCandidates);
+      usePlayer.setState({ videoViewMode: 'video', playbackError: null, playing: true, resolvingFull: true });
+    } catch {
+      if (usePlayer.getState().streamNonce === nonce)
+        usePlayer.getState().setPlaybackError('Видео не найдено. Добавь свой аудиофайл.');
+    } finally {
+      setFindingClip(false);
+    }
+  };
   const [showQueue, setShowQueue] = useState(false);
   const [showAttach, setShowAttach] = useState(false);
   const [linkInput, setLinkInput] = useState('');
@@ -143,6 +170,7 @@ export function FullPlayer() {
           });
           usePlayer.getState().setActiveYoutubeId(null);
           usePlayer.getState().bumpStreamNonce();
+          usePlayer.getState().setPlaying(true);
         }
         setLinkInput('');
         setShowAttach(false);
@@ -164,7 +192,8 @@ export function FullPlayer() {
       form.set('title', track.title);
       form.set('artist', track.artist);
       if (track.album) form.set('album', track.album);
-      if (track.artworkLarge || track.artwork) form.set('artworkUrl', track.artworkLarge ?? track.artwork ?? '');
+      if (track.artworkLarge || track.artwork)
+        form.set('artworkUrl', track.artworkLarge ?? track.artwork ?? '');
       form.set('deviceId', useLibrary.getState().ensureDeviceId());
       form.set('attachToTrackId', track.id);
 
@@ -245,7 +274,9 @@ export function FullPlayer() {
                 <ChevronDown size={26} />
               </button>
               <div className="text-center">
-                <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-white/40">Сейчас играет</p>
+                <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-white/40">
+                  Сейчас играет
+                </p>
                 <p className="mt-0.5 text-[11px] font-semibold text-accent">{statusLabel}</p>
               </div>
               <button
@@ -288,22 +319,44 @@ export function FullPlayer() {
               {/* Cover (Background Native Audio) / Video Clip view switch */}
               {!track.isLive && (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {!hasVideoOption && !tunnelOn && /^(it|dz)_/.test(track.id) && (
+                    <button
+                      type="button"
+                      disabled={findingClip}
+                      onClick={findClip}
+                      className="flex items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs text-white/75"
+                    >
+                      <Tv size={13} />
+                      {findingClip ? 'Поиск…' : 'Найти клип'}
+                    </button>
+                  )}
                   {hasVideoOption && (
                     <div className="inline-flex rounded-full border border-white/10 bg-white/[0.06] p-0.5 text-xs">
                       <button
                         type="button"
                         onClick={() => usePlayer.getState().setVideoViewMode('cover')}
                         className={`flex items-center gap-1 rounded-full px-3 py-1 font-bold transition-colors ${
-                          videoViewMode === 'cover' ? 'bg-accent text-black' : 'text-white/60 hover:text-white'
+                          videoViewMode === 'cover'
+                            ? 'bg-accent text-black'
+                            : 'text-white/60 hover:text-white'
                         }`}
                       >
                         <Disc3 size={12} /> Аудио
                       </button>
                       <button
                         type="button"
-                        onClick={() => usePlayer.getState().setVideoViewMode('video')}
+                        onClick={() =>
+                          usePlayer.setState({
+                            videoViewMode: 'video',
+                            playing: true,
+                            playbackError: null,
+                            resolvingFull: true,
+                          })
+                        }
                         className={`flex items-center gap-1 rounded-full px-3 py-1 font-bold transition-colors ${
-                          videoViewMode === 'video' ? 'bg-accent text-black' : 'text-white/60 hover:text-white'
+                          videoViewMode === 'video'
+                            ? 'bg-accent text-black'
+                            : 'text-white/60 hover:text-white'
                         }`}
                       >
                         <Tv size={12} /> Клип
@@ -338,6 +391,16 @@ export function FullPlayer() {
               {playbackError && (
                 <p className="mt-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-center text-xs font-semibold text-amber-200">
                   {playbackError}
+                  {hasVideoOption && activeYoutubeId && /^[\w-]{11}$/.test(activeYoutubeId) && (
+                    <a
+                      className="ml-1 inline-block py-1 underline underline-offset-2"
+                      href={`https://www.youtube.com/watch?v=${activeYoutubeId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Открыть на YouTube
+                    </a>
+                  )}
                 </p>
               )}
             </div>
@@ -465,17 +528,18 @@ export function FullPlayer() {
 
                   className="border border-white/15 bg-white/[0.06] px-3 py-1.5"
                 />
-                {!track.isLive && (
-                  <button
-                    type="button"
-                    aria-label="Сохранить файл в загрузки телефона"
-                    title="Сохранить файл в загрузки телефона"
-                    onClick={() => void saveTrackAsFile(track)}
-                    className="grid place-items-center rounded-full p-2 text-white/40 transition-colors hover:text-white/85"
-                  >
-                    <FileDown size={18} />
-                  </button>
-                )}
+                {!track.isLive &&
+                  (localCopy || !(track.source === 'audius' || track.audioId) || track.downloadable) && (
+                    <button
+                      type="button"
+                      aria-label="Сохранить файл в загрузки телефона"
+                      title="Сохранить файл в загрузки телефона"
+                      onClick={() => void saveTrackAsFile(track)}
+                      className="grid place-items-center rounded-full p-2 text-white/40 transition-colors hover:text-white/85"
+                    >
+                      <FileDown size={18} />
+                    </button>
+                  )}
               </div>
             </div>
 

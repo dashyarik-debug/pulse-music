@@ -18,6 +18,8 @@ export type Track = {
   source?: TrackSource;
   /** True when direct full-length audio MP3/stream is guaranteed (uploads, free indie MP3, live radio, or linked direct MP3). */
   isFullAudio?: boolean;
+  audioId?: string;
+  downloadable?: boolean;
   /** True for 24/7 live radio streams */
   isLive?: boolean;
   /** Resolved official YouTube video ID for full-length YT IFrame playback */

@@ -3,7 +3,7 @@ import { desc, eq, ilike, or, inArray, notInArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { trackResolutions, uploadedTracks } from '@/db/schema';
 import { FEATURED_ARTIST_IDS } from './genres';
-import { searchAudiusTracks } from './audius';
+import { matchOpenTrack, searchAudiusTracks } from './audius';
 import { extractYoutubeVideoId } from './ss-youtube';
 import { isAlternate, fitsDuration, stripEditionSuffix, studioScore } from './studio';
 import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Track } from './types';
@@ -27,12 +27,12 @@ function norm(s: string): string {
 
 export function filterAndRankOriginals(
   tracks: Track[],
-  opts: { query?: string; originalsOnly?: boolean } = {}
+  opts: { query?: string; originalsOnly?: boolean } = {},
 ): Track[] {
   const query = opts.query ?? '';
   const originalsOnly = opts.originalsOnly ?? true;
   const filtered = tracks.filter(
-    (t) => studioTrack(t) && (!originalsOnly || t.source !== 'upload' || Boolean(t.duration))
+    (t) => studioTrack(t) && (!originalsOnly || t.source !== 'upload' || Boolean(t.duration)),
   );
 
   if (!query.trim()) return dedupeTracks(filtered);
@@ -118,8 +118,14 @@ type DeezerAlbum = {
 
 export function mapDeezerTrack(
   t: DeezerTrack,
-  fallbackAlbum?: { id?: number; title?: string; cover_medium?: string; cover_big?: string; cover_xl?: string },
-  fallbackArtist?: { id?: number; name?: string; picture_medium?: string; picture_xl?: string }
+  fallbackAlbum?: {
+    id?: number;
+    title?: string;
+    cover_medium?: string;
+    cover_big?: string;
+    cover_xl?: string;
+  },
+  fallbackArtist?: { id?: number; name?: string; picture_medium?: string; picture_xl?: string },
 ): Track {
   const album = t.album ?? fallbackAlbum;
   const artist = t.artist ?? fallbackArtist;
@@ -219,7 +225,8 @@ export function mapUploadedRow(row: typeof uploadedTracks.$inferSelect): Track {
     artworkLarge: row.artworkUrl ?? undefined,
     duration: row.duration || 0,
     source: 'upload',
-    isFullAudio: true,
+    isFullAudio: !row.fileName.startsWith('yt:'),
+    ...(row.fileName.startsWith('yt:') ? { youtubeId: row.fileName.slice(3) } : {}),
   };
 }
 
@@ -259,8 +266,8 @@ async function attachSavedResolutions(tracks: Track[]): Promise<Track[]> {
       .where(
         inArray(
           trackResolutions.trackId,
-          tracks.map((t) => t.id)
-        )
+          tracks.map((t) => t.id),
+        ),
       );
     if (!rows.length) return tracks;
     const map = new Map(rows.map((r) => [r.trackId, r]));
@@ -298,7 +305,7 @@ export async function getRussiaTopTracks(limit = 18): Promise<Track[]> {
 export async function getGlobalTopTracks(limit = 18): Promise<Track[]> {
   const data = await deezerFetch<{ data?: DeezerTrack[] }>(
     `/chart/0/tracks?limit=${Math.min(limit + 10, 50)}`,
-    600
+    600,
   );
   const raw = (data.data ?? []).map((t) => mapDeezerTrack(t));
   return attachSavedResolutions(filterAndRankOriginals(raw, { originalsOnly: true }).slice(0, limit));
@@ -307,7 +314,7 @@ export async function getGlobalTopTracks(limit = 18): Promise<Track[]> {
 export async function getGenreTracks(deezerGenreId: number, limit = 35): Promise<Track[]> {
   const data = await deezerFetch<{ data?: DeezerTrack[] }>(
     `/chart/${deezerGenreId}/tracks?limit=${Math.min(limit + 10, 60)}`,
-    600
+    600,
   );
   const raw = (data.data ?? []).map((t) => mapDeezerTrack(t));
   return attachSavedResolutions(filterAndRankOriginals(raw, { originalsOnly: true }).slice(0, limit));
@@ -325,7 +332,7 @@ export async function getFeaturedArtists(): Promise<ArtistSummary[]> {
         pictureLarge: a.picture_xl ?? a.picture_big ?? a.picture_medium,
         fans: a.nb_fan,
       };
-    })
+    }),
   );
   const out: ArtistSummary[] = [];
   for (const r of settled) {
@@ -355,8 +362,10 @@ export async function getArtistDetail(prefixedId: string): Promise<ArtistDetail 
 
     const topTracks = await attachSavedResolutions(
       filterAndRankOriginals(
-        (topRaw.data ?? []).map((t) => mapDeezerTrack(t, undefined, { id: artistRaw.id, name: artistRaw.name }))
-      )
+        (topRaw.data ?? []).map((t) =>
+          mapDeezerTrack(t, undefined, { id: artistRaw.id, name: artistRaw.name }),
+        ),
+      ),
     );
 
     const seenTitles = new Set<string>();
@@ -404,7 +413,7 @@ async function appleCatalog(path: string) {
 }
 async function searchAlbums(q: string) {
   const rows = await appleCatalog(
-    'search?' + new URLSearchParams({ term: q, entity: 'album', limit: '12', country: 'us' })
+    'search?' + new URLSearchParams({ term: q, entity: 'album', limit: '12', country: 'us' }),
   );
   return rows
     .filter((r) => r.collectionId && r.collectionName && !isAlternate(r.collectionName, r.artistName))
@@ -413,7 +422,7 @@ async function searchAlbums(q: string) {
 export async function getAlbumDetail(prefixedId: string): Promise<AlbumDetail | null> {
   if (/^it_\d+$/.test(prefixedId)) {
     const rows = await appleCatalog(
-      'lookup?id=' + prefixedId.slice(3) + '&entity=song&country=us&limit=200'
+      'lookup?id=' + prefixedId.slice(3) + '&entity=song&country=us&limit=200',
     ).catch(() => []);
     const album = rows.find((row) => row.wrapperType === 'collection');
     if (!album) return null;
@@ -444,10 +453,15 @@ export async function getAlbumDetail(prefixedId: string): Promise<AlbumDetail | 
       (al.tracks?.data ?? []).map((t) =>
         mapDeezerTrack(
           t,
-          { id: al.id, title: al.title, cover_medium: al.cover_medium, cover_xl: al.cover_xl ?? al.cover_big },
-          al.artist
-        )
-      )
+          {
+            id: al.id,
+            title: al.title,
+            cover_medium: al.cover_medium,
+            cover_xl: al.cover_xl ?? al.cover_big,
+          },
+          al.artist,
+        ),
+      ),
     );
 
     return { album, tracks: tracks.filter(studioTrack) };
@@ -458,7 +472,7 @@ export async function getAlbumDetail(prefixedId: string): Promise<AlbumDetail | 
 
 export async function searchUnifiedCatalog(
   query: string,
-  opts: { originalsOnly?: boolean; includeIndie?: boolean } = {}
+  opts: { originalsOnly?: boolean; includeIndie?: boolean } = {},
 ): Promise<{
   tracks: Track[];
   artists: ArtistSummary[];
@@ -544,7 +558,14 @@ export async function searchUnifiedCatalog(
   const rawIndie = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
   const indieTracks = filterAndRankOriginals(rawIndie, { query: q, originalsOnly }).slice(0, 15);
 
-  return { tracks, artists, albums, indieTracks };
+  const matched = tracks.map((track) => {
+    if (track.isFullAudio || track.directAudioUrl) return track;
+    const source = matchOpenTrack(track, indieTracks);
+    return source
+      ? { ...track, isFullAudio: true, audioId: source.id, downloadable: source.downloadable }
+      : track;
+  });
+  return { tracks: matched, artists, albums, indieTracks };
 }
 
 // ———————————————————————— Universal Full-Length Track Resolver (Zero 30s Previews) ————————————————————————
@@ -596,7 +617,7 @@ async function searchYoutubeFullTrackCandidates(params: {
       `${artist} ${cleanTitle} Topic`,
       `"${primaryArtist}" "${cleanTitle}" audio`,
       `${primaryArtist} ${cleanTitle}`,
-    ])
+    ]),
   );
 
   type YTSearchResponse = {
@@ -661,7 +682,7 @@ async function searchYoutubeFullTrackCandidates(params: {
           if (item.videoRenderer) scoreVideo(item.videoRenderer, queryIndex);
         }
       }
-    })
+    }),
   );
   void results;
 
@@ -683,24 +704,39 @@ async function searchYoutubeFullTrackCandidates(params: {
     };
     try {
       const search: { items?: { id?: { videoId?: string } }[] } = await dataApi('search', {
-        q: queries[0], type: 'video', part: 'id', maxResults: '10', videoCategoryId: '10', videoEmbeddable: 'true',
+        q: queries[0],
+        type: 'video',
+        part: 'id',
+        maxResults: '10',
+        videoCategoryId: '10',
+        videoEmbeddable: 'true',
       });
       const ids = (search.items ?? []).map((item) => item.id?.videoId).filter(Boolean);
       if (ids.length) {
-        const details: { items?: Array<{
-          id: string;
-          snippet: { title: string; channelTitle: string; liveBroadcastContent?: string };
-          contentDetails: { duration: string };
-        }> } = await dataApi('videos', { part: 'snippet,contentDetails', id: ids.join(',') });
+        const details: {
+          items?: Array<{
+            id: string;
+            snippet: { title: string; channelTitle: string; liveBroadcastContent?: string };
+            contentDetails: { duration: string };
+          }>;
+        } = await dataApi('videos', { part: 'snippet,contentDetails', id: ids.join(',') });
         for (const item of details.items ?? []) {
           const time = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(item.contentDetails.duration);
           if (!time || item.snippet.liveBroadcastContent !== 'none') continue;
-          scoreVideo({
-            videoId: item.id,
-            title: { runs: [{ text: item.snippet.title }] },
-            ownerText: { runs: [{ text: item.snippet.channelTitle }] },
-            lengthText: { simpleText: time.slice(1).map((part) => part || '0').join(':') },
-          }, 0);
+          scoreVideo(
+            {
+              videoId: item.id,
+              title: { runs: [{ text: item.snippet.title }] },
+              ownerText: { runs: [{ text: item.snippet.channelTitle }] },
+              lengthText: {
+                simpleText: time
+                  .slice(1)
+                  .map((part) => part || '0')
+                  .join(':'),
+              },
+            },
+            0,
+          );
         }
       }
     } catch {

@@ -26,6 +26,7 @@ function scheduleClearNotice(ms = 4500) {
  * (`IndexedDB` -> «Моя музыка → Скачанные») without opening any external browser link.
  */
 export async function saveTrackOffline(track: Track): Promise<boolean> {
+  if ((track.source === 'audius' || track.audioId) && !track.downloadable) return false;
   const player = usePlayer.getState();
   const library = useLibrary.getState();
 
@@ -45,7 +46,7 @@ export async function saveTrackOffline(track: Track): Promise<boolean> {
 
   try {
     const qs = new URLSearchParams({
-      id: track.id,
+      id: track.audioId || track.id,
       artist: track.artist,
       title: track.title,
       duration: String(track.duration || 0),
@@ -171,7 +172,7 @@ export async function saveTrackOffline(track: Track): Promise<boolean> {
  */
 export async function downloadYoutubeLinkToApp(
   urlOrQuery: string,
-  opts?: { title?: string; artist?: string }
+  opts?: { title?: string; artist?: string },
 ): Promise<Track | null> {
   const trimmed = urlOrQuery.trim();
   if (!trimmed) return null;
