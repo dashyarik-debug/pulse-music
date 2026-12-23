@@ -2,7 +2,7 @@ import { databaseConnection } from './connection';
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 
-const databaseUrl = databaseConnection(process.env.DATABASE_URL, process.env.SUPABASE_SESSION_POOLER);
+const databaseUrl = databaseConnection(process.env.DATABASE_URL, process.env.SUPABASE_SESSION_POOLER, process.env.SUPABASE_SESSION_USER);
 
 const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;

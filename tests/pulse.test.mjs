@@ -144,3 +144,13 @@ test('session pool preserves the encoded password and targets the original proje
   assert.throws(() => databaseConnection(direct, host + '.example'));
   assert.equal(databaseConnection('postgresql://localhost/music', host), 'postgresql://localhost/music');
 });
+test('pool user override is scoped to the same Supabase project', () => {
+  const host = 'aws-1-eu-central-1.pooler.supabase.com';
+  const direct = 'postgresql://local:fixture@db.abcdefghijklmnopqrst.supabase.co/db?user=legacy';
+  const role = 'postgres.abcdefghijklmnopqrst';
+  const url = new URL(databaseConnection(direct, host, role));
+  assert.equal(url.username, role);
+  assert.equal(url.pathname, '/postgres');
+  assert.equal(url.searchParams.has('user'), false);
+  assert.throws(() => databaseConnection(direct, host, 'postgres.aaaaaaaaaaaaaaaaaaaa'));
+});
