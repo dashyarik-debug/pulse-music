@@ -1,4 +1,5 @@
 import 'server-only';
+import { masterFor } from './masters';
 import { desc, eq, ilike, or, inArray, notInArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { trackResolutions, uploadedTracks } from '@/db/schema';
@@ -258,22 +259,41 @@ export async function searchUploadedTracks(query: string, limit = 15): Promise<T
 
 async function attachSavedResolutions(tracks: Track[]): Promise<Track[]> {
   if (!tracks.length) return tracks;
+  const masters = process.env.PULSE_PUBLIC_MASTERS;
+  if (masters)
+    tracks = tracks.map((t) => {
+      const source = masterFor(t, masters);
+      return source
+        ? {
+            ...t,
+            isFullAudio: true,
+            directAudioUrl: source.primary,
+            licensed: true,
+            downloadable: source.downloadable,
+          }
+        : t;
+    });
   try {
     if (!process.env.DATABASE_URL) return tracks;
-    const rows = await db
-      .select()
-      .from(trackResolutions)
-      .where(
-        inArray(
-          trackResolutions.trackId,
-          tracks.map((t) => t.id),
-        ),
-      );
+    const rows = await within(
+      db
+        .select()
+        .from(trackResolutions)
+        .where(
+          inArray(
+            trackResolutions.trackId,
+            tracks.map((t) => t.id),
+          ),
+        )
+        .execute(),
+      750,
+      [],
+    );
     if (!rows.length) return tracks;
     const map = new Map(rows.map((r) => [r.trackId, r]));
     return tracks.map((t) => {
       const hit = map.get(t.id);
-      if (!hit || !validResolution(hit)) return t;
+      if (t.licensed || !hit || !validResolution(hit)) return t;
       const cands = Array.isArray(hit.youtubeCandidates) ? hit.youtubeCandidates : undefined;
       return {
         ...t,

@@ -18,7 +18,20 @@ const app = spawn(
   ],
   {
     stdio: 'inherit',
-    env: { ...process.env, DATABASE_URL: '', STREAM_API_TOKEN: '', STREAM_API_URL: '' },
+    env: {
+      ...process.env,
+      PULSE_PUBLIC_MASTERS: JSON.stringify({
+        it_23: {
+          url: 'https://audio.example.org/a.mp3',
+          backup: 'https://backup.example.org/a.mp3',
+          studio: true,
+          duration: 217,
+        },
+      }),
+      DATABASE_URL: '',
+      STREAM_API_TOKEN: '',
+      STREAM_API_URL: '',
+    },
   },
 );
 try {
@@ -34,6 +47,11 @@ try {
     ['au_A123', 'au_B123'],
   );
   const prefix = '/api/stream/';
+  const master = prefix + 'it_23?artist=Fixture&duration=217&title=Song';
+  assert.equal((await get(master)).headers.get('location'), 'https://audio.example.org/a.mp3');
+  assert.equal((await get(master + '&retry=1')).headers.get('location'), 'https://backup.example.org/a.mp3');
+  assert.equal((await get(master + '&dl=1')).status, 403);
+  console.log('PASS primary, backup, downloads blocked');
   const chosen = await get(prefix + 'dz_17?artist=Fixture&duration=240&title=Original');
   assert.equal(chosen.status, 307);
   assert.equal(chosen.headers.get('location'), 'https://api.audius.co/v1/tracks/A123/stream');

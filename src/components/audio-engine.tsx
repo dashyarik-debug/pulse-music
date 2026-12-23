@@ -1,4 +1,5 @@
 'use client';
+import { encodeSession, decodeSession, SESSION_KEY } from '@/lib/queue-session';
 import { audioSource, playableId } from '@/lib/playback';
 
 import { fitsDuration, isAlternate } from '@/lib/studio';
@@ -107,6 +108,7 @@ function pausedWith(message: string) {
 
 export function AudioEngine() {
   const ref = useRef<HTMLAudioElement>(null);
+  const prepared = useRef<{ id: string; savedAt: number; blob: Blob } | null>(null);
   const yt = useRef<YTPlayerInstance | null>(null);
   const track = usePlayer((s) => s.queue[s.index]);
   const video = usePlayer((s) => (s.expanded && s.videoViewMode === 'video' ? s.activeYoutubeId : null));
@@ -124,6 +126,24 @@ export function AudioEngine() {
   });
   useEffect(() => {
     void useLibrary.getState().hydrateCloudLikes();
+    try {
+      const restored = !state().queue.length && decodeSession(localStorage.getItem(SESSION_KEY));
+      if (restored) usePlayer.setState(restored);
+    } catch {
+      /* Storage is optional in private mode. */
+    }
+    let savedAt = Date.now();
+    const persist = () => {
+      savedAt = Date.now();
+      try {
+        const current = state();
+        if (current.queue[current.index]) localStorage.setItem(SESSION_KEY, encodeSession(current));
+        else localStorage.removeItem(SESSION_KEY);
+      } catch {
+        /* Low quota must never interrupt playback. */
+      }
+    };
+    window.addEventListener('pagehide', persist);
     const audio = ref.current!;
     const session = navigator.mediaSession;
     const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
@@ -142,6 +162,7 @@ export function AudioEngine() {
       sourceReady = false;
 
     let resume = 0;
+    let waitingForNetwork = false;
     const revoke = () => {
       if (objectURL) URL.revokeObjectURL(objectURL);
       objectURL = '';
@@ -154,12 +175,24 @@ export function AudioEngine() {
       if (!state().playing || broken) return;
       broken = true;
       audio.pause();
+      if (state().currentTrack()?.id.startsWith('local_')) {
+        pausedWith('Файл недоступен. Добавь его снова.');
+        return;
+      }
       if (!navigator.onLine) {
-        pausedWith('Нет сети. Открой скачанные треки.');
+        waitingForNetwork = true;
+        usePlayer.setState({ resolvingFull: false, playbackError: 'Нет сети. Жду подключения…' });
+        if (session) session.playbackState = 'paused';
         return;
       }
       const song = state().currentTrack();
-      if (song && playableId(song) && retry === 0 && !objectURL && audio.src !== stream(song, '&retry=1')) {
+      if (
+        song &&
+        (playableId(song) || song.licensed) &&
+        retry === 0 &&
+        !objectURL &&
+        audio.src !== new URL(stream(song, '&retry=1'), location.href).href
+      ) {
         retry++;
         resume = state().currentTime;
         connect(stream(song, '&retry=1'));
@@ -189,7 +222,8 @@ export function AudioEngine() {
       audio.load();
       play();
     }
-    function load(song?: Track) {
+    function load(song?: Track, offset = 0) {
+      waitingForNetwork = false;
       const ticket = ++generation;
 
       sourceReady = false;
@@ -201,7 +235,7 @@ export function AudioEngine() {
 
       logged = false;
       retry = 0;
-      resume = 0;
+      resume = song?.isLive ? 0 : offset;
       lastProgress = Date.now();
       if (!song) {
         if (session) {
@@ -222,7 +256,13 @@ export function AudioEngine() {
         state().setYoutubeResolution(
           song.youtubeCandidates?.length ? song.youtubeCandidates : [song.youtubeId],
         );
-      if (!song.isLive && useLibrary.getState().downloads[song.id]) {
+      const downloaded = useLibrary.getState().downloads[song.id];
+      const cached = prepared.current;
+      prepared.current = null;
+      if (!song.isLive && downloaded && cached?.id === song.id && cached.savedAt === downloaded.savedAt) {
+        objectURL = URL.createObjectURL(cached.blob);
+        connect(objectURL);
+      } else if (!song.isLive && downloaded) {
         void idbGetTrack(song.id)
           .catch(() => undefined)
           .then((blob) => {
@@ -233,8 +273,10 @@ export function AudioEngine() {
             } else if (song.id.startsWith('local_')) failure();
             else connect(stream(song));
           });
-      } else if (song.id.startsWith('local_')) failure();
-      else connect(stream(song));
+      } else if (song.id.startsWith('local_')) {
+        broken = true;
+        pausedWith('Файл удалён с устройства. Добавь его снова.');
+      } else connect(stream(song));
     }
     function setVolume(value: number) {
       try {
@@ -273,7 +315,7 @@ export function AudioEngine() {
       }
     }
     function report() {
-      if (inVideo() || broken || !sourceReady || audio.paused) return;
+      if (inVideo() || broken || !sourceReady || audio.paused || resume > 0) return;
       lastProgress = Date.now();
       const duration = Number.isFinite(audio.duration) ? audio.duration : state().duration;
       state().setTime(audio.currentTime, duration);
@@ -295,6 +337,7 @@ export function AudioEngine() {
     };
     audio.onplaying = () => {
       if (audio.paused || !sourceReady) return;
+      if (session && !broken && state().playing) session.playbackState = 'playing';
       if (inVideo() || broken || !state().playing) {
         audio.pause();
         return;
@@ -340,6 +383,20 @@ export function AudioEngine() {
     const unsubscribe = usePlayer.subscribe((s, old) => {
       const song = s.queue[s.index];
       const changed = s.streamNonce !== old.streamNonce || song?.id !== old.queue[old.index]?.id;
+      if (
+        changed ||
+        s.playing !== old.playing ||
+        s.queue !== old.queue ||
+        s.shuffle !== old.shuffle ||
+        s.repeat !== old.repeat ||
+        s.pendingSeek !== null ||
+        Date.now() - savedAt > 5000
+      )
+        persist();
+      if (!s.playing && waitingForNetwork) {
+        waitingForNetwork = false;
+        if (!changed) s.setPlaybackError(null);
+      }
       if (changed) load(song);
       if (s.volume !== old.volume) setVolume(s.volume);
       if (s.pendingSeek !== null && s.pendingSeek !== old.pendingSeek) {
@@ -357,13 +414,13 @@ export function AudioEngine() {
           else yt.current?.pauseVideo();
         } else if (s.playing) {
           lastProgress = Date.now();
-          if (broken || audio.error) {
+          if (broken || audio.error || !sourceReady) {
             if (old.videoViewMode === 'video') {
               resume = s.currentTime;
               connect(stream(song, '&retry=1'));
             } else {
-              state().bumpStreamNonce();
-              return;
+              load(song, s.currentTime);
+              if (!broken) usePlayer.setState({ resolvingFull: true, playbackError: null });
             }
           } else {
             if (old.videoViewMode === 'video') seek(s.currentTime);
@@ -374,7 +431,7 @@ export function AudioEngine() {
       }
       if (session && (changed || s.playing !== old.playing)) {
         try {
-          session.playbackState = state().playing ? 'playing' : 'paused';
+          session.playbackState = !song ? 'none' : state().playing ? 'playing' : 'paused';
         } catch {}
       }
     });
@@ -384,30 +441,48 @@ export function AudioEngine() {
       if (!song) return;
       const delay = Date.now() - lastProgress;
       if (broken) return;
+      // Background tabs can deliver progress events late even when audio is healthy.
+      if (
+        sourceReady &&
+        !audio.paused &&
+        audio.readyState >= 3 &&
+        !audio.seeking &&
+        audio.currentTime > state().currentTime + 0.45
+      ) {
+        report();
+        return;
+      }
+      if (!navigator.onLine && delay > 3500 && !objectURL) return failure();
       if (
         !logged &&
-        delay > 4200 &&
+        delay > 3300 &&
         !retry &&
         !objectURL &&
-        playableId(song) &&
-        audio.src !== stream(song, '&retry=1')
+        (playableId(song) || song.licensed) &&
+        audio.src !== new URL(stream(song, '&retry=1'), location.href).href
       ) {
         retry++;
         connect(stream(song, '&retry=1'));
         return;
       }
-      if (logged && delay > 14000 && retry === 0 && !objectURL) {
+      if (logged && delay > 8500 && retry === 0 && !objectURL) {
         retry++;
         resume = state().currentTime;
         connect(stream(song, '&retry=1'));
-      } else if (delay > (logged ? 18000 : 11000)) failure();
+      } else if (delay > (logged ? 12500 : 9000)) failure();
     };
     const watchdog = window.setInterval(check, 1200);
     const online = () => {
-      if (broken && state().playbackError?.startsWith('Нет сети.')) state().setPlaying(true);
+      if (waitingForNetwork && state().playing && navigator.onLine) {
+        const s = state();
+        usePlayer.setState({ resolvingFull: true, playbackError: null });
+        load(s.currentTrack(), s.currentTime);
+      }
     };
     window.addEventListener('online', online);
     const visibility = () => {
+      if (document.hidden) persist();
+      else online();
       if (document.hidden && state().videoViewMode === 'video') {
         state().setPlaying(false);
         state().setVideoViewMode('cover');
@@ -460,11 +535,12 @@ export function AudioEngine() {
     };
     window.addEventListener('keydown', onKey);
     setVolume(state().volume);
-    if (state().currentTrack()) load(state().currentTrack());
+    if (state().playing && state().currentTrack()) load(state().currentTrack(), state().currentTime);
     return () => {
       generation++;
 
       unsubscribe();
+      window.removeEventListener('pagehide', persist);
       bind(true);
       window.removeEventListener('keydown', onKey);
       clearInterval(watchdog);
@@ -500,17 +576,31 @@ export function AudioEngine() {
     } catch {}
   }, [track]);
   useEffect(() => {
+    prepared.current = null;
+    if (!next || next.id === track?.id || next.isLive) return;
+    const saved = useLibrary.getState().downloads[next.id];
+    if (saved) {
+      if (saved.size > 24000000) return;
+      let active = true;
+      const timer = window.setTimeout(() => {
+        void idbGetTrack(next.id)
+          .then((blob) => {
+            if (active && blob?.size) prepared.current = { id: next.id, savedAt: saved.savedAt, blob };
+          })
+          .catch(() => {});
+      }, 750);
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
+      };
+    }
     if (
-      !next ||
-      next.id === track?.id ||
       !navigator.onLine ||
-      next.isLive ||
-      useLibrary.getState().downloads[next.id] ||
       (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
     )
       return;
     const url = audioSource(next);
-    if (!url || !playableId(next)) return;
+    if (!url || !(playableId(next) || next.licensed)) return;
     const probe = new Audio();
     const timer = setTimeout(() => {
       if (document.hidden || inVideo() || !state().playing || state().resolvingFull) return;

@@ -1,3 +1,4 @@
+import { masterFor } from '@/lib/masters';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -226,6 +227,16 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       duration > 1800
     )
       return new Response(null, { status: 400 });
+    const master = masterFor({ id, duration, isrc }, process.env.PULSE_PUBLIC_MASTERS);
+    if (master) {
+      if (isDownload && !master.downloadable) return new Response(null, { status: 403 });
+      const target = sp.get('retry') === '1' ? master.backup : master.primary;
+      if (target)
+        return NextResponse.redirect(target, {
+          status: 307,
+          headers: { 'Cache-Control': 'private, no-store' },
+        });
+    }
     const lookup = process.env.DATABASE_URL
       ? db
           .select()
@@ -236,7 +247,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
           .catch(() => null)
       : Promise.resolve(null);
     const open = findOpenTrack({ artist, title, duration, isrc });
-    const hit = await lookup;
+    // A cold or unavailable database must not block an already matched recording.
+    const hit = await Promise.race([
+      lookup,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 750)),
+    ]);
     if (hit && ['user', 'user_upload'].includes(hit.source)) {
       const direct = hit.directAudioUrl;
       if (direct && /^\/api\/stream\/up_\d+$/.test(direct))

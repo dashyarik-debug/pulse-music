@@ -1,4 +1,4 @@
-const CACHE = 'pulse-v18';
+const CACHE = 'pulse-v20';
 const NOW_PLAYING_TAG = 'pulse-now-playing';
 const routes = ['/', '/library', '/search', '/radio', '/install'];
 const files = [
@@ -61,7 +61,7 @@ self.addEventListener('fetch', (event) => {
         const cache = await caches.open(CACHE);
         const shell = routes.includes(url.pathname) && (await cache.match(url.pathname));
         try {
-          const res = await fetch(req, { signal: AbortSignal.timeout(shell ? 2800 : 10000) });
+          const res = await fetch(req, { signal: AbortSignal.timeout(shell ? 1300 : 10000) });
           if (
             res.ok &&
             !res.redirected &&

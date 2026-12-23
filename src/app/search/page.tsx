@@ -1,4 +1,5 @@
 'use client';
+import { canonical, isAlternate } from '@/lib/studio';
 import { clientTimeout } from '@/lib/client-timeout';
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
@@ -53,6 +54,26 @@ function SearchInner() {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      const words = q.split(/\s+/).map(canonical).filter(Boolean);
+      const local = Object.values(useLibrary.getState().downloads)
+        .map((d) => d.track)
+        .filter((t) => {
+          const text = canonical([t.artist, t.title, t.album].join(' '));
+          return (
+            words.length &&
+            words.every((w) => text.includes(w)) &&
+            (!origOnly || !isAlternate(t.title, t.artist, t.album))
+          );
+        });
+      const ids = new Set(local.map((t) => t.id));
+      const cached = { tracks: local, artists: [], albums: [], indieTracks: [], radio: [] };
+      setData(local.length ? cached : null);
+      if (!navigator.onLine) {
+        setData(cached);
+        setFailed(!local.length);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setFailed(false);
       fetch(`/api/search?q=${encodeURIComponent(q)}&originals=${origOnly ? '1' : '0'}`, {
@@ -65,10 +86,10 @@ function SearchInner() {
         .then((res) => {
           if (ctrl.signal.aborted) return;
           const payload: SearchPayload = {
-            tracks: res.tracks ?? [],
+            tracks: [...local, ...(res.tracks ?? []).filter((t: Track) => !ids.has(t.id))],
             artists: res.artists ?? [],
             albums: res.albums ?? [],
-            indieTracks: res.indieTracks ?? [],
+            indieTracks: (res.indieTracks ?? []).filter((t: Track) => !ids.has(t.id)),
             radio: res.radio ?? [],
           };
           setData(payload);
@@ -78,8 +99,8 @@ function SearchInner() {
         .catch(() => {
           if (ctrl.signal.aborted) return;
           setLoading(false);
-          setFailed(true);
-          setData({ tracks: [], artists: [], albums: [], indieTracks: [], radio: [] });
+          setFailed(!local.length);
+          setData(cached);
         });
     },
     [addRecentSearch],
@@ -345,7 +366,7 @@ function SearchInner() {
                   <section>
                     <div className="mb-1.5 flex items-center justify-between">
                       <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-white/45">
-                        Оригинальные релизы ({data.tracks.length})
+                        Треки ({data.tracks.length})
                       </h2>
                       {loading && <span className="text-[11px] text-accent">обновляю…</span>}
                     </div>

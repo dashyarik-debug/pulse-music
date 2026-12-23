@@ -198,7 +198,7 @@ export function FullPlayer() {
       form.set('attachToTrackId', track.id);
 
       const res =
-        navigator.onLine && file.size < 4_000_000
+        process.env.NEXT_PUBLIC_CLOUD_UPLOADS === '1' && navigator.onLine && file.size < 4_000_000
           ? await fetch('/api/uploads', { method: 'POST', body: form }).catch(() => null)
           : null;
       if (!res?.ok) {
@@ -226,8 +226,8 @@ export function FullPlayer() {
         usePlayer.getState().bumpStreamNonce();
         setShowAttach(false);
       }
-    } catch {
-      setAttachMsg('Ошибка при загрузке файла');
+    } catch (error) {
+      setAttachMsg(error instanceof Error ? error.message : 'Ошибка при загрузке файла');
     } finally {
       setAttaching(false);
     }
@@ -391,6 +391,15 @@ export function FullPlayer() {
               {playbackError && (
                 <p className="mt-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-center text-xs font-semibold text-amber-200">
                   {playbackError}
+                  {!track.isLive && !showAttach && (
+                    <button
+                      type="button"
+                      className="block mx-auto py-2 underline"
+                      onClick={() => setShowAttach(true)}
+                    >
+                      Добавить свой файл
+                    </button>
+                  )}
                   {hasVideoOption && activeYoutubeId && /^[\w-]{11}$/.test(activeYoutubeId) && (
                     <a
                       className="ml-1 inline-block py-1 underline underline-offset-2"
@@ -529,7 +538,9 @@ export function FullPlayer() {
                   className="border border-white/15 bg-white/[0.06] px-3 py-1.5"
                 />
                 {!track.isLive &&
-                  (localCopy || !(track.source === 'audius' || track.audioId) || track.downloadable) && (
+                  (localCopy ||
+                    !(track.source === 'audius' || track.audioId || track.licensed) ||
+                    track.downloadable) && (
                     <button
                       type="button"
                       aria-label="Сохранить файл в загрузки телефона"

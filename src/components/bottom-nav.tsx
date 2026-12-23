@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { motion } from 'framer-motion';
-import { House, Search, Radio, LibraryBig } from 'lucide-react';
+import { AudioLines, House, Search, Radio, LibraryBig } from 'lucide-react';
 
 const ITEMS = [
   { href: '/', label: 'Главная', icon: House },
@@ -21,6 +21,10 @@ export function BottomNav() {
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
       aria-label="Навигация"
     >
+      <div className="hidden min-[1100px]:flex items-center gap-2 text-2xl tracking-tight font-bold mb-10 pl-4">
+        <AudioLines className="text-accent" size={29} />
+        Pulse
+      </div>
       <div className="grid grid-cols-4">
         {ITEMS.map(({ href, label, icon: Icon }) => {
           const active = pathname === href || (href !== '/' && pathname.startsWith(href));

@@ -24,7 +24,8 @@ export function DownloadButton({
   const error = usePlayer((s) => s.dlErrors[track.id]);
   const inProgress = progress !== undefined && progress < 1;
 
-  if (!saved && (track.source === 'audius' || track.audioId) && !track.downloadable) return null;
+  if (!saved && (track.source === 'audius' || track.audioId || track.licensed) && !track.downloadable)
+    return null;
   if (track.isLive) {
     return (
       <span

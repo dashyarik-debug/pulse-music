@@ -46,6 +46,9 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ru">
+      <head>
+        <link rel="preconnect" href="https://api.audius.co" />
+      </head>
       <body className="bg-[#050508] font-sans text-white antialiased">
         <BackgroundFX />
 

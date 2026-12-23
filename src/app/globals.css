@@ -22,8 +22,16 @@ body::before {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(38% 30% at 22% 8%, var(--color-accent-glow, rgba(125, 211, 252, 0.15)) 0%, transparent 70%),
-    radial-gradient(30% 28% at 88% 92%, var(--color-accent-glow, rgba(125, 211, 252, 0.15)) 0%, transparent 70%);
+    radial-gradient(
+      38% 30% at 22% 8%,
+      var(--color-accent-glow, rgba(125, 211, 252, 0.15)) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      30% 28% at 88% 92%,
+      var(--color-accent-glow, rgba(125, 211, 252, 0.15)) 0%,
+      transparent 70%
+    );
   filter: blur(6px);
 }
 
@@ -77,7 +85,11 @@ body {
 .slider::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 999px;
-  background: linear-gradient(to right, var(--color-accent) var(--p, 0%), rgba(255, 255, 255, 0.14) var(--p, 0%));
+  background: linear-gradient(
+    to right,
+    var(--color-accent) var(--p, 0%),
+    rgba(255, 255, 255, 0.14) var(--p, 0%)
+  );
 }
 .slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -290,10 +302,99 @@ body:has(.full-content) {
   }
 }
 
-@media(max-width:355px){
- .home header > div {gap:4px;}
- .home header > div a {font-size:11px;padding-inline:8px;}
- .home header > a {font-size:20px;}
- .feature {padding-inline:16px;}
- .player-dock nav a span {letter-spacing:normal;}
+@media (max-width: 355px) {
+  .home header > div {
+    gap: 4px;
+  }
+  .home header > div a {
+    font-size: 11px;
+    padding-inline: 8px;
+  }
+  .home header > a {
+    font-size: 20px;
+  }
+  .feature {
+    padding-inline: 16px;
+  }
+  .player-dock nav a span {
+    letter-spacing: normal;
+  }
+}
+
+@media (min-width: 1100px) {
+  :root {
+    --rail: 204px;
+    --shell: min(100vw, 1312px);
+  }
+  .app-frame,
+  .player-dock {
+    max-width: calc(var(--shell) - var(--rail));
+    margin-left: calc((100vw - var(--shell)) / 2 + var(--rail));
+    margin-right: auto;
+  }
+  .player-dock {
+    padding: 14px 28px 20px;
+    background: linear-gradient(transparent, #08080d 88%);
+  }
+  .player-dock > .mini-bar:first-child:not(:last-child) {
+    width: 100%;
+    border-radius: 20px;
+    padding: 4px 12px 4px 6px;
+    background: rgba(22, 24, 33, 0.96);
+  }
+  .player-dock nav {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: max(0px, calc((100vw - var(--shell)) / 2));
+    width: var(--rail);
+    padding: 32px 16px;
+    border: none;
+    border-radius: 0;
+    background: #08090ef2;
+  }
+  .player-dock nav > .grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .player-dock nav a {
+    flex-direction: row;
+    gap: 14px;
+    padding: 15px 16px;
+    border-radius: 14px;
+  }
+  .player-dock nav a[aria-current] {
+    background: color-mix(in srgb, var(--color-accent) 11%, transparent);
+  }
+  .player-dock nav a:hover {
+    background: #ffffff0d;
+  }
+  .player-dock nav a > span.absolute {
+    display: none;
+  }
+  .player-dock nav a > span {
+    font-size: 14px;
+  }
+  .home header > a:first-child {
+    display: none;
+  }
+  .home header {
+    position: static;
+    float: right;
+    margin: 0;
+    padding: 28px 0 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+  .home header + div {
+    padding-top: 26px;
+    padding-right: 22px;
+    min-height: 72px;
+  }
+  .home > section {
+    clear: both;
+  }
+  .feature {
+    border: 1px solid #ffffff15;
+  }
 }

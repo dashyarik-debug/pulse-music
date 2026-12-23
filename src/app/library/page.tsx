@@ -87,7 +87,7 @@ function LibraryInner() {
         form.set('file', file);
         form.set('deviceId', deviceId);
         const res =
-          navigator.onLine && file.size < 4_000_000
+          process.env.NEXT_PUBLIC_CLOUD_UPLOADS === '1' && navigator.onLine && file.size < 4_000_000
             ? await fetch('/api/uploads', { method: 'POST', body: form }).catch(() => null)
             : null;
         if (!res?.ok) {
@@ -100,7 +100,7 @@ function LibraryInner() {
       }
     }
 
-    await refreshUploads();
+    if (okCount > localCount) void refreshUploads();
     setUploading(false);
     if (localCount) setTab('downloads');
     setUploadStatus(okCount > 0 ? `Готово! Загружено треков: ${okCount}` : 'Не удалось загрузить файл');
@@ -152,11 +152,11 @@ function LibraryInner() {
       Object.values(likes)
         .sort((a, b) => b.likedAt - a.likedAt)
         .map((e) => e.track),
-    [likes]
+    [likes],
   );
   const downloadedTracks = useMemo(
     () => Object.values(downloads).sort((a, b) => b.savedAt - a.savedAt),
-    [downloads]
+    [downloads],
   );
   const totalBytes = downloadedTracks.reduce((sum, d) => sum + d.size, 0);
 
@@ -179,7 +179,9 @@ function LibraryInner() {
         className="sticky top-0 z-30 -mx-4 bg-[#08080d]/85 px-4 pb-3 backdrop-blur-xl"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)' }}
       >
-        <h1 className="font-display text-[25px] font-bold leading-tight tracking-tight text-white">Моя музыка</h1>
+        <h1 className="font-display text-[25px] font-bold leading-tight tracking-tight text-white">
+          Моя музыка
+        </h1>
 
         {/* 3 Tabs */}
         <div className="mt-3 grid grid-cols-3 gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1">
@@ -244,8 +246,12 @@ function LibraryInner() {
                   <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/10" />
                   <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-5">
                     <div>
-                      <p className="text-[10px] font-black uppercase tracking-[0.3em] text-accent">Коллекция</p>
-                      <p className="font-display text-xl font-black leading-tight text-white">Понравившиеся</p>
+                      <p className="text-[10px] font-black uppercase tracking-[0.3em] text-accent">
+                        Коллекция
+                      </p>
+                      <p className="font-display text-xl font-black leading-tight text-white">
+                        Понравившиеся
+                      </p>
                       <p className="mt-1 text-xs font-medium text-white/55">{likedTracks.length} трек(ов)</p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -294,8 +300,9 @@ function LibraryInner() {
                 <div>
                   <h2 className="text-base font-extrabold text-white">Загрузи любые свои MP3 / FLAC / M4A</h2>
                   <p className="mt-1 text-xs leading-relaxed text-white/55">
-                    На Vercel файлы остаются на устройстве в разделе «Скачанные». При размещении на своём сервере
-                    файлы до 4 МБ могут быть видны другим пользователям.
+                    {process.env.NEXT_PUBLIC_CLOUD_UPLOADS === '1'
+                      ? 'Файлы до 4 МБ могут быть видны другим пользователям.'
+                      : 'Музыка останется на этом устройстве в разделе «Скачанные». Для поиска по исполнителю назови файл «Артист — Трек.mp3».'}
                   </p>
                 </div>
               </div>

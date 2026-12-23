@@ -11,6 +11,7 @@ export function playableId(t: Track) {
   return t.source === 'audius' ? t.id : t.audioId;
 }
 export function audioSource(t: Track, refresh = false) {
+  if (refresh && (t.licensed || (t.directAudioUrl && /^(it|dz)_/.test(t.id)))) return null;
   if (t.directAudioUrl && /^(https:\/\/|\/api\/stream\/up_\d+$)/i.test(t.directAudioUrl))
     return t.directAudioUrl;
   const id = playableId(t);

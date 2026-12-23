@@ -9,7 +9,9 @@ import type { ArtistSummary, Track } from '@/lib/types';
 import { TurboShield } from '@/components/turbo-shield';
 import { GENRES } from '@/lib/genres';
 import { rememberStreams } from '@/lib/playback';
-import { usePlayer } from '@/store/app';
+import { useMounted } from '@/lib/hooks';
+import { formatDuration } from '@/lib/format';
+import { useLibrary, usePlayer } from '@/store/app';
 import { ArtImage } from '@/components/art-image';
 import { ForYouSection } from '@/components/for-you-section';
 import { InstallBanner } from '@/components/install-banner';
@@ -17,7 +19,42 @@ import { ThemePicker } from '@/components/theme-picker';
 import { TrackCard, TrackCardSkeleton } from '@/components/track-card';
 import { EqBars, TrackRow, TrackRowSkeleton } from '@/components/track-row';
 
+function ResumeCard() {
+  const song = usePlayer((s) => s.queue[s.index]);
+  const position = usePlayer((s) => (s.playing ? 0 : Math.floor(s.currentTime)));
+  const error = usePlayer((s) => s.playbackError);
+  const count = usePlayer((s) => s.queue.length);
+  if (!song || song.isLive || position < 2 || error) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => usePlayer.getState().setPlaying(true)}
+      className="mt-4 flex w-full items-center gap-3 rounded-2xl bg-white/5 hover:bg-white/10 p-3 pr-4 text-left"
+    >
+      <ArtImage className="h-12 w-12 shrink-0 rounded-xl" track={song} />
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-semibold text-accent">
+          Продолжить с {formatDuration(position)} · В очереди {count}
+        </p>
+        <p className="truncate font-bold">
+          {song.title} <span className="font-normal text-white/55">· {song.artist}</span>
+        </p>
+      </div>
+      <Play size={21} fill="currentColor" className="text-accent" />
+    </button>
+  );
+}
+
+const rotationKey = 'pulse-open-metadata-v1';
 export default function HomePage() {
+  const mounted = useMounted();
+  const downloads = useLibrary((s) => s.downloads);
+  const offlineTracks = mounted
+    ? Object.values(downloads)
+        .sort((a, b) => b.savedAt - a.savedAt)
+        .map((d) => d.track)
+    : [];
+  const [disconnected, setDisconnected] = useState(false);
   const [russiaTop, setRussiaTop] = useState<Track[] | null>(null);
   const [globalTop, setGlobalTop] = useState<Track[] | null>(null);
   const [artists, setArtists] = useState<ArtistSummary[] | null>(null);
@@ -27,7 +64,13 @@ export default function HomePage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [rotation, setRotation] = useState<Track[] | null>(null);
-  const featured = rotation?.length ? rotation : uploaded.filter((t) => t.isFullAudio);
+  const featured = disconnected
+    ? offlineTracks
+    : rotation?.length
+      ? rotation
+      : offlineTracks.length
+        ? offlineTracks
+        : uploaded.filter((t) => t.isFullAudio);
   const hero = featured[0];
   const isHeroPlaying = usePlayer((s) =>
     Boolean(s.playing && s.index >= 0 && hero && s.queue[s.index]?.id === hero.id),
@@ -37,6 +80,21 @@ export default function HomePage() {
 
   useEffect(() => {
     let alive = true;
+    const sync = () => setDisconnected(!navigator.onLine);
+    const start = window.setTimeout(() => {
+      sync();
+      try {
+        const cache = JSON.parse(localStorage.getItem(rotationKey) || 'null');
+        if (
+          cache &&
+          Date.now() - cache.time < 3600000 &&
+          Array.isArray(cache.tracks) &&
+          cache.tracks.every((t: Track) => t.source === 'audius' && /^au_[a-z0-9]+$/i.test(t.id))
+        )
+          setRotation((prev) => prev ?? cache.tracks);
+      } catch {}
+    }, 0);
+    window.addEventListener('offline', sync);
 
     const reload = () => {
       setError(false);
@@ -50,9 +108,14 @@ export default function HomePage() {
         if (!alive) return;
         rememberStreams(data.streams || {});
         setRotation(data.tracks || []);
+        try {
+          if (data.tracks?.length)
+            localStorage.setItem(rotationKey, JSON.stringify({ time: Date.now(), tracks: data.tracks }));
+          else localStorage.removeItem(rotationKey);
+        } catch {}
       })
       .catch(() => {
-        if (alive) setRotation([]);
+        if (alive) setRotation((prev) => prev ?? []);
       });
     fetch('/api/trending?limit=16', { signal: clientTimeout(8500, ctrl.signal) })
       .then((r) => r.json())
@@ -70,6 +133,8 @@ export default function HomePage() {
       .catch(() => alive && setError(true));
     return () => {
       alive = false;
+      clearTimeout(start);
+      window.removeEventListener('offline', sync);
       ctrl.abort();
       window.removeEventListener('online', reload);
     };
@@ -94,6 +159,12 @@ export default function HomePage() {
           <ThemePicker compact />
           <Link
             href="/library?tab=uploads"
+            onClick={(event) => {
+              if (!navigator.onLine) {
+                event.preventDefault();
+                location.assign(event.currentTarget.href);
+              }
+            }}
             className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-white/80 transition-colors hover:border-accent/40 hover:text-white"
           >
             <Upload size={13} className="text-accent" /> Свои MP3
@@ -104,7 +175,13 @@ export default function HomePage() {
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Слушать</h1>
         <InstallBanner />
       </div>
-      {error ? (
+      <ResumeCard />
+      {disconnected && (
+        <p role="status" className="mt-4 text-sm text-accent">
+          Без сети · Доступно на устройстве {offlineTracks.length}
+        </p>
+      )}
+      {error && !hero && !disconnected ? (
         <div className="mt-10 flex flex-col items-center gap-4 rounded-3xl border border-white/10 bg-white/[0.03] p-8 text-center">
           <Radio size={28} className="text-white/30" />
           <p className="text-sm text-white/50">
@@ -145,7 +222,7 @@ export default function HomePage() {
               animate={{ opacity: 1, y: 0 }}
               whileTap={{ scale: 0.98 }}
               onClick={() =>
-                isHeroPlaying
+                hero.id === currentPlayingId
                   ? usePlayer.getState().togglePlay()
                   : usePlayer.getState().playTracks(featured, 0)
               }
@@ -160,7 +237,11 @@ export default function HomePage() {
               <div className="min-w-0">
                 <p className="mb-4 flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[.18em] text-accent">
                   <AudioLines size={16} />
-                  {hero.source === 'audius' ? 'Audius · Трек дня' : 'Моя музыка'}
+                  {downloads[hero.id]
+                    ? 'На устройстве'
+                    : hero.source === 'audius'
+                      ? 'Audius · Трек дня'
+                      : 'Моя музыка'}
                 </p>
                 <span className="line-clamp-2 break-words text-[clamp(22px,5vw,48px)] font-extrabold leading-[1.05] tracking-tight">
                   {hero.title}
@@ -183,7 +264,15 @@ export default function HomePage() {
         </section>
       )}
 
-      {rotation && rotation.length > 1 && (
+      {disconnected && offlineTracks.length > 1 && (
+        <section className="pt-6">
+          <h2 className="text-lg font-bold mb-2">На устройстве</h2>
+          {offlineTracks.slice(1, 9).map((t, i) => (
+            <TrackRow key={t.id} track={t} queue={offlineTracks} index={i + 1} />
+          ))}
+        </section>
+      )}
+      {!disconnected && rotation && rotation.length > 1 && (
         <section className="pt-6">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-lg font-bold tracking-tight">Слушать сейчас</h2>
@@ -197,178 +286,195 @@ export default function HomePage() {
         </section>
       )}
       {/* Personalized «Для тебя» recommendations (likes + downloads + listening history) */}
-      <ForYouSection />
+      {disconnected ? (
+        <button
+          type="button"
+          className="my-5 w-full rounded-2xl bg-accent/10 p-4 text-accent text-sm font-bold"
+          onClick={() => location.assign('/library?tab=downloads')}
+        >
+          Открыть офлайн-медиатеку
+        </button>
+      ) : (
+        <>
+          <ForYouSection />
 
-      {/* Popular Original Artists */}
-      {!error && (
-        <section className="pt-7">
-          <div className="mb-3 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Артисты</h2>
-            <Link
-              href="/search"
-              className="flex items-center gap-0.5 text-xs font-semibold text-white/40 hover:text-accent"
-            >
-              Поиск <ArrowUpRight size={13} />
-            </Link>
-          </div>
-          <div className="no-scrollbar -mx-4 flex snap-x gap-3.5 overflow-x-auto px-4 pb-1">
-            {artists
-              ? artists.map((a) => (
-                  <Link
-                    key={a.id}
-                    href={`/artist/${a.id}`}
-                    className="group flex w-[92px] shrink-0 snap-start flex-col items-center text-center"
-                  >
-                    <div className="h-[86px] w-[86px] overflow-hidden rounded-full bg-white/[0.06] ring-2 ring-white/10 transition-all group-hover:ring-accent">
-                      {a.pictureLarge || a.picture ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={a.pictureLarge ?? a.picture}
-                          alt={a.name}
-                          loading="lazy"
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : null}
-                    </div>
-                    <span className="mt-2 line-clamp-2 text-xs font-bold leading-tight text-white/85 group-hover:text-white">
-                      {a.name}
-                    </span>
-                  </Link>
-                ))
-              : Array.from({ length: 5 }, (_, i) => (
-                  <div key={i} className="flex w-[92px] shrink-0 flex-col items-center">
-                    <div className="h-[86px] w-[86px] animate-pulse rounded-full bg-white/[0.07]" />
-                    <div className="mt-2 h-3 w-16 animate-pulse rounded-full bg-white/[0.06]" />
-                  </div>
-                ))}
-          </div>
-        </section>
-      )}
-
-      {/* User uploaded full MP3s if present */}
-      {uploaded.length > 0 && (
-        <section className="pt-7">
-          <div className="mb-2 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Загруженные MP3</h2>
-            <Link href="/library?tab=uploads" className="text-xs font-semibold text-accent">
-              Все ({uploaded.length})
-            </Link>
-          </div>
-          <div className="-mx-2">
-            {uploaded.slice(0, 4).map((t, i) => (
-              <TrackRow key={t.id} track={t} queue={uploaded} index={i} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Top Hits in Russia */}
-      {!error && (
-        <section className="pt-7">
-          <div className="mb-3 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Популярное</h2>
-            <Link
-              href="/search"
-              className="flex items-center gap-0.5 text-xs font-semibold text-white/40 transition-colors hover:text-accent"
-            >
-              Весь каталог <ArrowUpRight size={13} />
-            </Link>
-          </div>
-          <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1">
-            {russiaTop
-              ? russiaTop.map((t, i) => <TrackCard key={t.id} track={t} queue={russiaTop} index={i} />)
-              : Array.from({ length: 6 }, (_, i) => <TrackCardSkeleton key={i} />)}
-          </div>
-        </section>
-      )}
-
-      {/* Live Radio 24/7 quick bar (full non-stop original hits!) */}
-      {radio.length > 0 && (
-        <section className="pt-7">
-          <div className="mb-3 flex items-end justify-between">
-            <div>
-              <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
-                Прямой эфир 24/7
-              </h2>
-              <p className="text-xs text-white/45">Радиостанции</p>
-            </div>
-            <Link href="/radio" className="flex items-center gap-0.5 text-xs font-semibold text-accent">
-              Все станции <ArrowUpRight size={13} />
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
-            {radio.slice(0, 4).map((st, idx) => {
-              const active = currentPlayingId === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() =>
-                    active ? usePlayer.getState().togglePlay() : usePlayer.getState().playTracks(radio, idx)
-                  }
-                  className={`flex items-center gap-3 rounded-2xl border p-3 text-left transition-all active:scale-[0.98] ${
-                    active
-                      ? 'border-accent/50 bg-accent/15'
-                      : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.07]'
-                  }`}
+          {/* Popular Original Artists */}
+          {!error && (
+            <section className="pt-7">
+              <div className="mb-3 flex items-end justify-between">
+                <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Артисты</h2>
+                <Link
+                  href="/search"
+                  className="flex items-center gap-0.5 text-xs font-semibold text-white/40 hover:text-accent"
                 >
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-accent text-black">
-                    {active && playing ? <EqBars className="h-4 w-4 text-black" /> : <Radio size={18} />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-extrabold text-white">
-                      {st.title.split('—')[0]?.trim()}
+                  Поиск <ArrowUpRight size={13} />
+                </Link>
+              </div>
+              <div className="no-scrollbar -mx-4 flex snap-x gap-3.5 overflow-x-auto px-4 pb-1">
+                {artists
+                  ? artists.map((a) => (
+                      <Link
+                        key={a.id}
+                        href={`/artist/${a.id}`}
+                        className="group flex w-[92px] shrink-0 snap-start flex-col items-center text-center"
+                      >
+                        <div className="h-[86px] w-[86px] overflow-hidden rounded-full bg-white/[0.06] ring-2 ring-white/10 transition-all group-hover:ring-accent">
+                          {a.pictureLarge || a.picture ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={a.pictureLarge ?? a.picture}
+                              alt={a.name}
+                              loading="lazy"
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : null}
+                        </div>
+                        <span className="mt-2 line-clamp-2 text-xs font-bold leading-tight text-white/85 group-hover:text-white">
+                          {a.name}
+                        </span>
+                      </Link>
+                    ))
+                  : Array.from({ length: 5 }, (_, i) => (
+                      <div key={i} className="flex w-[92px] shrink-0 flex-col items-center">
+                        <div className="h-[86px] w-[86px] animate-pulse rounded-full bg-white/[0.07]" />
+                        <div className="mt-2 h-3 w-16 animate-pulse rounded-full bg-white/[0.06]" />
+                      </div>
+                    ))}
+              </div>
+            </section>
+          )}
+
+          {/* User uploaded full MP3s if present */}
+          {uploaded.length > 0 && (
+            <section className="pt-7">
+              <div className="mb-2 flex items-end justify-between">
+                <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
+                  Загруженные MP3
+                </h2>
+                <Link href="/library?tab=uploads" className="text-xs font-semibold text-accent">
+                  Все ({uploaded.length})
+                </Link>
+              </div>
+              <div className="-mx-2">
+                {uploaded.slice(0, 4).map((t, i) => (
+                  <TrackRow key={t.id} track={t} queue={uploaded} index={i} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Top Hits in Russia */}
+          {!error && (
+            <section className="pt-7">
+              <div className="mb-3 flex items-end justify-between">
+                <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Популярное</h2>
+                <Link
+                  href="/search"
+                  className="flex items-center gap-0.5 text-xs font-semibold text-white/40 transition-colors hover:text-accent"
+                >
+                  Весь каталог <ArrowUpRight size={13} />
+                </Link>
+              </div>
+              <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1">
+                {russiaTop
+                  ? russiaTop.map((t, i) => <TrackCard key={t.id} track={t} queue={russiaTop} index={i} />)
+                  : Array.from({ length: 6 }, (_, i) => <TrackCardSkeleton key={i} />)}
+              </div>
+            </section>
+          )}
+
+          {/* Live Radio 24/7 quick bar (full non-stop original hits!) */}
+          {radio.length > 0 && (
+            <section className="pt-7">
+              <div className="mb-3 flex items-end justify-between">
+                <div>
+                  <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
+                    Прямой эфир 24/7
+                  </h2>
+                  <p className="text-xs text-white/45">Радиостанции</p>
+                </div>
+                <Link href="/radio" className="flex items-center gap-0.5 text-xs font-semibold text-accent">
+                  Все станции <ArrowUpRight size={13} />
+                </Link>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+                {radio.slice(0, 4).map((st, idx) => {
+                  const active = currentPlayingId === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() =>
+                        active
+                          ? usePlayer.getState().togglePlay()
+                          : usePlayer.getState().playTracks(radio, idx)
+                      }
+                      className={`flex items-center gap-3 rounded-2xl border p-3 text-left transition-all active:scale-[0.98] ${
+                        active
+                          ? 'border-accent/50 bg-accent/15'
+                          : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-accent text-black">
+                        {active && playing ? <EqBars className="h-4 w-4 text-black" /> : <Radio size={18} />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-extrabold text-white">
+                          {st.title.split('—')[0]?.trim()}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[11px] text-white/45">
+                          {st.genre ?? 'LIVE 24/7'}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Official Genres */}
+          <section className="pt-8">
+            <h2 className="mb-3 font-display text-[17px] font-bold tracking-tight text-white">Жанры</h2>
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+              {GENRES.slice(0, 8).map((g, i) => (
+                <motion.div
+                  key={g.name}
+                  initial={{ opacity: 0, y: 10 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ delay: i * 0.03 }}
+                >
+                  <Link
+                    href={`/genre?g=${encodeURIComponent(g.name)}`}
+                    className={`relative block h-[72px] overflow-hidden rounded-2xl bg-gradient-to-br ${g.gradient} p-3.5 transition-transform active:scale-[0.97]`}
+                  >
+                    <span className="relative z-10 text-[15px] font-bold text-white drop-shadow">
+                      {g.label}
                     </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-white/45">
-                      {st.genre ?? 'LIVE 24/7'}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+                    <span className="absolute -bottom-5 -right-4 h-16 w-16 rotate-12 rounded-xl bg-black/20" />
+                    <span className="absolute -bottom-2 right-6 h-10 w-10 rotate-[30deg] rounded-lg bg-white/10" />
+                  </Link>
+                </motion.div>
+              ))}
+            </div>
+          </section>
+
+          {/* Global Top Chart */}
+          {!error && (
+            <section className="pb-6 pt-8">
+              <div className="mb-2 flex items-end justify-between">
+                <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Мировой чарт</h2>
+              </div>
+              <div className="-mx-2">
+                {globalTop
+                  ? globalTop.map((t, i) => <TrackRow key={t.id} track={t} queue={globalTop} index={i} />)
+                  : Array.from({ length: 8 }, (_, i) => <TrackRowSkeleton key={i} />)}
+              </div>
+            </section>
+          )}
+        </>
       )}
-
-      {/* Official Genres */}
-      <section className="pt-8">
-        <h2 className="mb-3 font-display text-[17px] font-bold tracking-tight text-white">Жанры</h2>
-        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
-          {GENRES.slice(0, 8).map((g, i) => (
-            <motion.div
-              key={g.name}
-              initial={{ opacity: 0, y: 10 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: i * 0.03 }}
-            >
-              <Link
-                href={`/genre?g=${encodeURIComponent(g.name)}`}
-                className={`relative block h-[72px] overflow-hidden rounded-2xl bg-gradient-to-br ${g.gradient} p-3.5 transition-transform active:scale-[0.97]`}
-              >
-                <span className="relative z-10 text-[15px] font-bold text-white drop-shadow">{g.label}</span>
-                <span className="absolute -bottom-5 -right-4 h-16 w-16 rotate-12 rounded-xl bg-black/20" />
-                <span className="absolute -bottom-2 right-6 h-10 w-10 rotate-[30deg] rounded-lg bg-white/10" />
-              </Link>
-            </motion.div>
-          ))}
-        </div>
-      </section>
-
-      {/* Global Top Chart */}
-      {!error && (
-        <section className="pb-6 pt-8">
-          <div className="mb-2 flex items-end justify-between">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">Мировой чарт</h2>
-          </div>
-          <div className="-mx-2">
-            {globalTop
-              ? globalTop.map((t, i) => <TrackRow key={t.id} track={t} queue={globalTop} index={i} />)
-              : Array.from({ length: 8 }, (_, i) => <TrackRowSkeleton key={i} />)}
-          </div>
-        </section>
-      )}
-
       <p className="pb-4 pt-2 text-center text-[11px] font-medium text-white/25">Pulse Music</p>
     </div>
   );

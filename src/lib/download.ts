@@ -26,7 +26,7 @@ function scheduleClearNotice(ms = 4500) {
  * (`IndexedDB` -> «Моя музыка → Скачанные») without opening any external browser link.
  */
 export async function saveTrackOffline(track: Track): Promise<boolean> {
-  if ((track.source === 'audius' || track.audioId) && !track.downloadable) return false;
+  if ((track.source === 'audius' || track.audioId || track.licensed) && !track.downloadable) return false;
   const player = usePlayer.getState();
   const library = useLibrary.getState();
 

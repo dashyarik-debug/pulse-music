@@ -20,6 +20,7 @@ export type Track = {
   isFullAudio?: boolean;
   audioId?: string;
   downloadable?: boolean;
+  licensed?: boolean;
   /** True for 24/7 live radio streams */
   isLive?: boolean;
   /** Resolved official YouTube video ID for full-length YT IFrame playback */
