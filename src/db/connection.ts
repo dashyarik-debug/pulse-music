@@ -13,5 +13,6 @@ export function databaseConnection(original?: string, pooler?: string) {
   url.hostname = host;
   url.port = '5432';
   url.searchParams.set('sslmode', 'verify-full');
+  url.searchParams.set('sslrootcert', 'certs/prod-ca-2021.crt');
   return url.href;
 }

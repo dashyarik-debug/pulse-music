@@ -10,8 +10,8 @@ const files = [
 ];
 
 async function warm(cache, path) {
-  const page = await fetch(path, { cache: 'reload', credentials: 'omit' });
-  if (!page.ok || page.redirected) return;
+  const page = await fetch(path, { cache: 'reload', credentials: 'same-origin' });
+  if (!page.ok || page.redirected || /private|no-store/i.test(page.headers.get("cache-control") || "")) return;
   if (routes.includes(path)) {
     if (!page.headers.get('content-type')?.includes('text/html')) return;
     const html = await page.clone().text();

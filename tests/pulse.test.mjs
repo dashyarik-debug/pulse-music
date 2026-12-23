@@ -137,6 +137,7 @@ test('session pool preserves the encoded password and targets the original proje
   assert.equal(result.username, 'postgres.abcdefghijklmnopqrst');
   assert.equal(result.password, new URL(direct).password);
   assert.equal(result.searchParams.get('sslmode'), 'verify-full');
+  assert.equal(result.searchParams.get('sslrootcert'), 'certs/prod-ca-2021.crt');
   assert.equal(result.searchParams.get('application_name'), 'pulse');
   assert.equal(databaseConnection(direct), direct);
   assert.equal(databaseConnection(result.href, host), result.href);
