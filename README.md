@@ -22,6 +22,7 @@
 | Переменная | Где задаётся | Назначение |
 |---|---|---|
 | `DATABASE_URL` | Vercel | Прежняя строка PostgreSQL. Нужна для облачных лайков, загрузок и серверного кэша. |
+| `SUPABASE_SESSION_POOLER` | Vercel Preview | Необязательный хост Session pooler из Connect. Включайте только для конкретного проекта. Пароль берётся из DATABASE_URL. |
 | `NEXT_PUBLIC_SITE_URL` | Vercel | Прежнее имя. Укажите полный адрес сайта с https. |
 | `YOUTUBE_API_KEY` | Vercel | Необязательный ключ YouTube Data API для резервного поиска с проверкой длительности. |
 | `YT_PROXY_URL` | Vercel | Старая настройка прокси. Сохранена для совместимости при откате. |

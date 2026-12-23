@@ -127,3 +127,19 @@ test('ephemeral stream links have a stable public fallback and never override us
   );
   assert.equal(audioSource({ id: 'it_4', youtubeId: '123456789ab' }), null);
 });
+
+import { databaseConnection } from '../src/db/connection.ts';
+test('session pool preserves the encoded password and targets the original project over TLS', () => {
+  const host = 'aws-1-eu-central-1.pooler.supabase.com';
+  const direct = 'postgresql://postgres:a%23b%3Dc@db.abcdefghijklmnopqrst.supabase.co:5432/postgres?application_name=pulse';
+  const result = new URL(databaseConnection(direct, host));
+  assert.equal(result.hostname, host);
+  assert.equal(result.username, 'postgres.abcdefghijklmnopqrst');
+  assert.equal(result.password, new URL(direct).password);
+  assert.equal(result.searchParams.get('sslmode'), 'verify-full');
+  assert.equal(result.searchParams.get('application_name'), 'pulse');
+  assert.equal(databaseConnection(direct), direct);
+  assert.equal(databaseConnection(result.href, host), result.href);
+  assert.throws(() => databaseConnection(direct, host + '.example'));
+  assert.equal(databaseConnection('postgresql://localhost/music', host), 'postgresql://localhost/music');
+});
