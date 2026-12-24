@@ -37,6 +37,7 @@ export function masterFor(song: Pick<Track, 'id' | 'duration' | 'isrc'>, raw?: s
     const backup = valid(row.backup);
     return {
       primary,
+      ...(row.cache === true ? { cache: true } : {}),
       backup: backup !== primary ? backup : undefined,
       downloadable: row.downloadable === true,
     };

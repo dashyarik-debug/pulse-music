@@ -51,10 +51,26 @@ with sync_playwright() as pw:
       document.addEventListener('click',()=>window.lastClick=performance.now(),true);
       document.addEventListener('playing',()=>window.latency=performance.now()-window.lastClick,true);
     """)
+    p.route('**/api/listen?id=*',lambda r:r.fulfill(json={'tracks':tracks,'streams':{}}))
     p.goto(root,wait_until='domcontentloaded')
     p.locator('button.feature').click()
     p.wait_for_function('!audio().paused && audio().currentTime>0.3')
     print("Fixture start (ms)",round(p.evaluate('window.latency')))
+    p.wait_for_function("performance.getEntriesByType('resource').some(r=>r.name.includes('/api/listen?id=au_test1'))")
+    p.route('**/api/listen',lambda r:r.fulfill(status=503,json={'tracks':[]}))
+    p.evaluate('''() => {
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+      document.dispatchEvent(new Event('visibilitychange'));
+      const original=Date.now;
+      Date.now=()=>original()+120000;
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      Date.now=original;
+    }''')
+    p.wait_for_function("performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/api/listen')).length>=2")
+    p.wait_for_timeout(350)
+    assert p.evaluate("!audio().paused && audio().currentTime>1 && JSON.parse(localStorage.getItem('pulse-open-metadata-v1')).tracks.length===3")
+    print('Prefetch, simulated 2-minute absence, 503 keeps playback and saved list PASS')
     p.evaluate("actions.nexttrack({})")
     p.wait_for_function("snapshot().index===1 && audio().currentTime>0.3")
     p.evaluate("actions.seekto({seekTime:23})")

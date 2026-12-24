@@ -21,6 +21,7 @@ const app = spawn(
     env: {
       ...process.env,
       PULSE_PUBLIC_MASTERS: JSON.stringify({
+        it_24: { url: 'https://audio.example.org/test.wav', studio: true, duration: 48, cache: true },
         it_23: {
           url: 'https://audio.example.org/a.mp3',
           backup: 'https://backup.example.org/a.mp3',
@@ -45,6 +46,27 @@ try {
   assert.deepEqual(
     feed.tracks.map((t) => t.id),
     ['au_A123', 'au_B123'],
+  );
+  assert.deepEqual(
+    (await (await get('/api/listen?artist=Fixture')).json()).tracks.map((t) => t.id),
+    ['au_A123', 'au_B123'],
+  );
+  assert.equal((await get('/api/listen?id=invalid')).status, 400);
+  assert.deepEqual((await (await get('/api/listen?id=au_C123')).json()).tracks, []);
+  const cached = '/api/stream/it_24?artist=Fixture&duration=48&title=Song';
+  assert.equal((await get(cached)).status, 307);
+  const prepared = await Promise.all([1, 2].map(async () => (await get(cached + '&warm=1')).json()));
+  assert.ok(prepared.every((t) => t.prepared));
+  const read = (range) => fetch(root + cached, { headers: { Range: range } });
+  const first = await read('bytes=0-3');
+  assert.equal(first.status, 206);
+  assert.equal(await first.text(), 'RIFF');
+  assert.equal((await read('bytes=-20')).headers.get('content-range'), 'bytes 384024-384043/384044');
+  assert.equal((await read('bytes=384044-')).status, 416);
+  assert.equal((await get(cached + '&dl=1')).status, 403);
+  assert.equal((await (await get(cached)).arrayBuffer()).byteLength, 384044);
+  console.log(
+    'PASS cold redirect, concurrent warm, full cached WAV, seek and suffix ranges, album and permissions',
   );
   const released = await get(
     '/api/resolve?mode=recording&id=dz_3652303972&artist=The%20Neighbourhood&title=Hula%20Girl&duration=244',

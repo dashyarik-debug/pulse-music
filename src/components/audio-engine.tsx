@@ -1,7 +1,8 @@
 'use client';
 import { encodeSession, decodeSession, SESSION_KEY } from '@/lib/queue-session';
 import { releaseIds } from '@/lib/releases';
-import { audioSource, playableId, query } from '@/lib/playback';
+import { clientTimeout } from '@/lib/client-timeout';
+import { audioSource, playableId, query, hasFreshStream, rememberStreams } from '@/lib/playback';
 
 import { fitsDuration, isAlternate } from '@/lib/studio';
 import { useEffect, useRef } from 'react';
@@ -105,6 +106,7 @@ export function AudioEngine() {
   const track = usePlayer((s) => s.queue[s.index]);
   const video = usePlayer((s) => (s.expanded && s.videoViewMode === 'video' ? s.activeYoutubeId : null));
   const tunnel = useTurbo((s) => s.enabled);
+  const buffering = usePlayer((s) => s.resolvingFull);
   const next = usePlayer((s) => {
     if (s.index < 0 || !s.playing || s.videoViewMode === 'video' || s.repeat === 'one') return;
     const index = s.shuffle
@@ -579,7 +581,7 @@ export function AudioEngine() {
   }, [track]);
   useEffect(() => {
     prepared.current = null;
-    if (!next || next.id === track?.id || next.isLive) return;
+    if (buffering || !next || next.id === track?.id || next.isLive) return;
     const saved = useLibrary.getState().downloads[next.id];
     if (saved) {
       if (saved.size > 24000000) return;
@@ -601,20 +603,45 @@ export function AudioEngine() {
       (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
     )
       return;
-    const url = audioSource(next);
-    if (!url || !(playableId(next) || next.licensed)) return;
+    const id = playableId(next);
+    if (!id && !next.licensed && !next.directAudioUrl && !next.id.startsWith('up_')) return;
+    const controller = new AbortController();
     const probe = new Audio();
-    const timer = setTimeout(() => {
-      if (document.hidden || inVideo() || !state().playing || state().resolvingFull) return;
+    const timer = setTimeout(async () => {
+      if (inVideo() || !state().playing || state().resolvingFull) return;
+      if (next.licensed && !next.directAudioUrl) {
+        try {
+          await fetch(stream(next) + '&warm=1', { signal: clientTimeout(9500, controller.signal) });
+        } catch {
+          /* A cold start must never delay the next Play. */
+        }
+        return;
+      }
+      if (id && !hasFreshStream(id)) {
+        try {
+          const res = await fetch('/api/listen?id=' + encodeURIComponent(id), {
+            signal: clientTimeout(4000, controller.signal),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (controller.signal.aborted || !data.tracks?.some((t: Track) => t.id === id)) return;
+            rememberStreams(data.streams ?? {});
+          }
+        } catch {
+          /* The ordinary stream URL is still usable. */
+        }
+      }
+      if (controller.signal.aborted || !state().playing || inVideo() || document.hidden) return;
       probe.preload = 'metadata';
-      probe.src = url;
+      probe.src = stream(next);
     }, 2200);
     return () => {
       clearTimeout(timer);
+      controller.abort();
       probe.removeAttribute('src');
       probe.load();
     };
-  }, [next, track?.id]);
+  }, [next, track?.id, buffering]);
 
   useEffect(() => {
     if (!video || !track) return;

@@ -1,3 +1,4 @@
+import { warmMaster, readMaster } from '@/lib/master-cache';
 import { masterFor } from '@/lib/masters';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -233,6 +234,17 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     if (master) {
       if (isDownload && !master.downloadable) return new Response(null, { status: 403 });
       const target = sp.get('retry') === '1' ? master.backup : master.primary;
+      if (target && master.cache && !isDownload) {
+        if (isWarm) {
+          const entry = await warmMaster(target);
+          return NextResponse.json(
+            { ok: true, prepared: !!entry },
+            { headers: { 'Cache-Control': 'no-store' } },
+          );
+        }
+        const response = readMaster(target, range);
+        if (response) return response;
+      }
       if (target && isWarm) return available();
       if (target)
         return NextResponse.redirect(target, {

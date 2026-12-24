@@ -7,10 +7,14 @@ export function rememberStreams(entries: Record<string, string>) {
     links.set(id, { url, until: Date.now() + 90000 });
   }
 }
+export function hasFreshStream(id: string) {
+  return (links.get(id)?.until ?? 0) > Date.now() + 15000;
+}
 export function playableId(t: Track) {
   return t.source === 'audius' ? t.id : t.audioId;
 }
 export function audioSource(t: Track, refresh = false) {
+  if (refresh && playableId(t)) links.delete(playableId(t)!);
   if (refresh && (t.licensed || (t.directAudioUrl && /^(it|dz)_/.test(t.id)))) return null;
   if (t.directAudioUrl && /^(https:\/\/|\/api\/stream\/up_\d+$)/i.test(t.directAudioUrl))
     return t.directAudioUrl;

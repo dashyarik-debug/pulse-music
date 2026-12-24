@@ -1,5 +1,7 @@
 'use client';
-import { useState, useRef } from 'react';
+import { rememberStreams } from '@/lib/playback';
+import { clientTimeout } from '@/lib/client-timeout';
+import { useState, useRef, useEffect } from 'react';
 import { useMounted } from '@/lib/hooks';
 import { useLibrary } from '@/store/app';
 import { inspectDuration, saveLocalFile } from '@/lib/local-music';
@@ -14,11 +16,43 @@ export function AlbumMusic({ tracks }: { tracks: Track[] }) {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const artist = tracks[0]?.artist;
+  const [results, setResults] = useState<{ artist: string; tracks: Track[] }>();
+  useEffect(() => {
+    if (!artist || !tracks.some((t) => !t.isFullAudio && !t.directAudioUrl)) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      if (!navigator.onLine || controller.signal.aborted) return;
+      try {
+        const response = await fetch('/api/listen?artist=' + encodeURIComponent(artist), {
+          signal: clientTimeout(4800, controller.signal),
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (controller.signal.aborted || !Array.isArray(data.tracks)) return;
+        rememberStreams(data.streams ?? {});
+        setResults({ artist, tracks: data.tracks });
+      } catch {
+        /* Per-track lookup remains available. */
+      }
+    };
+    void refresh();
+    window.addEventListener('online', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('online', refresh);
+    };
+  }, [artist, tracks]);
   const local = mounted ? Object.values(downloads) : [];
   const linked = tracks.map((t) => {
     if (!mounted || downloads[t.id]) return t;
     const hits = local.filter((d) => !d.track.isLive && sameRecording(t, d.track));
-    return hits.length === 1 ? { ...t, id: hits[0].track.id, isFullAudio: true } : t;
+    if (hits.length === 1) return { ...t, id: hits[0].track.id, isFullAudio: true };
+    if (t.isFullAudio || t.directAudioUrl || !results || results.artist !== artist) return t;
+    const item = results.tracks.find(
+      (candidate) => candidate.source === 'audius' && candidate.isFullAudio && sameRecording(t, candidate),
+    );
+    return item ? { ...t, audioId: item.id, isFullAudio: true, downloadable: item.downloadable } : t;
   });
   async function attach(files: File[]) {
     if (!files.length || busy) return;

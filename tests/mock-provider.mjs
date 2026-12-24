@@ -17,6 +17,26 @@ const tracks = [
 ];
 globalThis.fetch = (input, init) => {
   const url = new URL(input.url || input);
+  if (url.host === 'audio.example.org' && url.pathname === '/test.wav') {
+    const bytes = Buffer.alloc(8000 * 48 + 44, 128);
+    bytes.write('RIFF');
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write('WAVEfmt ', 8);
+    bytes.writeUInt32LE(16, 16);
+    bytes.writeUInt16LE(1, 20);
+    bytes.writeUInt16LE(1, 22);
+    bytes.writeUInt32LE(8000, 24);
+    bytes.writeUInt32LE(8000, 28);
+    bytes.writeUInt16LE(1, 32);
+    bytes.writeUInt16LE(8, 34);
+    bytes.write('data', 36);
+    bytes.writeUInt32LE(bytes.length - 44, 40);
+    return Promise.resolve(
+      new Response(bytes, {
+        headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(bytes.length) },
+      }),
+    );
+  }
   if (url.host === 'api.audius.co') {
     const q = url.searchParams.get('query');
     if (q?.includes('Outage')) return Promise.resolve(new Response(null, { status: 503 }));

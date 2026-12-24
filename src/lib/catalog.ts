@@ -275,7 +275,7 @@ async function attachSavedResolutions(tracks: Track[]): Promise<Track[]> {
         ? {
             ...t,
             isFullAudio: true,
-            directAudioUrl: source.primary,
+            directAudioUrl: source.cache ? undefined : source.primary,
             licensed: true,
             downloadable: source.downloadable,
           }

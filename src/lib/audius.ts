@@ -76,9 +76,12 @@ export async function searchAudiusTracks(q: string, limit = 20) {
   );
   return items.filter(valid).map(mapTrack);
 }
-export async function openRotation() {
-  const items = await request<Entry[]>('trending?limit=40', 60);
-  const tracks = items.filter(valid).slice(0, 32);
+export async function openRotation(artist = '', id = '') {
+  // A single lookup prepares an album without blocking its initial render.
+  const path =
+    id || (artist ? 'search?' + new URLSearchParams({ query: artist, limit: '80' }) : 'trending?limit=40');
+  const items = id ? [await request<Entry>(id, 45)] : await request<Entry[]>(path, 45);
+  const tracks = items.filter((t) => valid(t) && (!id || t.id === id)).slice(0, artist ? 80 : 32);
   const streams: Record<string, string> = {};
   for (const t of tracks) {
     // Short-lived playback URLs must never enter the library, SQL or a service-worker cache.

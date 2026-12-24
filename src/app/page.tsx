@@ -88,7 +88,7 @@ export default function HomePage() {
         const cache = JSON.parse(localStorage.getItem(rotationKey) || 'null');
         if (
           cache &&
-          Date.now() - cache.time < 3600000 &&
+          Date.now() - cache.time < 7 * 86400000 &&
           Array.isArray(cache.tracks) &&
           cache.tracks.every((t: Track) => t.source === 'audius' && /^au_[a-z0-9]+$/i.test(t.id))
         )
@@ -101,18 +101,33 @@ export default function HomePage() {
       setError(false);
       setReloadKey((key) => key + 1);
     };
+    let lastActive = Date.now();
+    const resume = () => {
+      if (document.hidden) {
+        lastActive = Date.now();
+        return;
+      }
+      if (navigator.onLine && Date.now() - lastActive > 90000) {
+        lastActive = Date.now();
+        reload();
+      }
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
     window.addEventListener('online', reload);
     const ctrl = new AbortController();
     void fetch('/api/listen', { signal: clientTimeout(6000, ctrl.signal) })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error('Unavailable');
+        return r.json();
+      })
       .then((data) => {
         if (!alive) return;
         rememberStreams(data.streams || {});
-        setRotation(data.tracks || []);
+        if (!data.tracks?.length) throw new Error('Empty feed');
+        setRotation(data.tracks);
         try {
-          if (data.tracks?.length)
-            localStorage.setItem(rotationKey, JSON.stringify({ time: Date.now(), tracks: data.tracks }));
-          else localStorage.removeItem(rotationKey);
+          localStorage.setItem(rotationKey, JSON.stringify({ time: Date.now(), tracks: data.tracks }));
         } catch {}
       })
       .catch(() => {
@@ -135,6 +150,8 @@ export default function HomePage() {
     return () => {
       alive = false;
       clearTimeout(start);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
       window.removeEventListener('offline', sync);
       ctrl.abort();
       window.removeEventListener('online', reload);
