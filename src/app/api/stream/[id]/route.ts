@@ -204,9 +204,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   // Metadata is not a streaming licence. Only explicit audio links or matching open recordings.
   const unavailable = () =>
     new Response(null, { status: 404, headers: { 'Cache-Control': 'private, no-store' } });
+  const available = (audioId?: string) =>
+    NextResponse.json({ ok: true, audioId }, { headers: { 'Cache-Control': 'private, no-store' } });
   const audius = (raw: string, allowed: boolean) => {
     if (isDownload && !allowed) return new Response(null, { status: 403 });
-    if (isWarm) return NextResponse.json({ ok: true });
+    if (isWarm) return available('au_' + raw);
     return NextResponse.redirect(
       'https://api.audius.co/v1/tracks/' + raw + '/' + (isDownload ? 'download' : 'stream'),
       307,
@@ -231,6 +233,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     if (master) {
       if (isDownload && !master.downloadable) return new Response(null, { status: 403 });
       const target = sp.get('retry') === '1' ? master.backup : master.primary;
+      if (target && isWarm) return available();
       if (target)
         return NextResponse.redirect(target, {
           status: 307,
@@ -254,11 +257,14 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     ]);
     if (hit && ['user', 'user_upload'].includes(hit.source)) {
       const direct = hit.directAudioUrl;
+      if (isWarm && direct && /^(?:https:\/\/|\/api\/stream\/up_\d+$)/i.test(direct)) return available();
       if (direct && /^\/api\/stream\/up_\d+$/.test(direct))
         return NextResponse.redirect(new URL(direct + '?' + sp.toString(), req.url));
       if (direct && /^https:\/\//i.test(direct)) return NextResponse.redirect(direct);
     }
     const candidate = await open;
+    if (candidate === null)
+      return new Response(null, { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     return candidate ? audius(candidate.id.slice(3), !!candidate.downloadable) : unavailable();
   }
   const raw = id.replace(/^au_/, '');

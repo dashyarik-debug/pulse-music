@@ -91,6 +91,23 @@ export function matchOpenTrack(song: Pick<Track, 'title' | 'artist' | 'duration'
   return items.find((t) => t.source === 'audius' && sameRecording(song, t));
 }
 export async function findOpenTrack(song: Pick<Track, 'title' | 'artist' | 'duration' | 'isrc'>) {
-  const tracks = await searchAudiusTracks(song.artist + ' ' + stripEditionSuffix(song.title)).catch(() => []);
-  return matchOpenTrack(song, tracks);
+  const title = stripEditionSuffix(song.title);
+  // Search indexes may omit the uploader's name. Neither query relaxes the match.
+  const queries = [song.artist + ' ' + title, title];
+  let failed = false;
+  try {
+    return await Promise.any(
+      queries.map(async (query) => {
+        const tracks = await searchAudiusTracks(query).catch(() => {
+          failed = true;
+          return [];
+        });
+        const match = matchOpenTrack(song, tracks);
+        if (!match) throw new Error('No matching recording');
+        return match;
+      }),
+    );
+  } catch {
+    return failed ? null : undefined;
+  }
 }

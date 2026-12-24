@@ -22,3 +22,14 @@ export function audioSource(t: Track, refresh = false) {
   }
   return null;
 }
+
+export function query(track: Track) {
+  const params = new URLSearchParams({
+    id: track.id,
+    artist: track.artist,
+    title: track.title,
+    duration: String(track.duration || 0),
+  });
+  if (track.isrc) params.set('isrc', track.isrc);
+  return params;
+}

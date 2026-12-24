@@ -56,6 +56,17 @@ try {
   assert.equal((await get(master + '&retry=1')).headers.get('location'), 'https://backup.example.org/a.mp3');
   assert.equal((await get(master + '&dl=1')).status, 403);
   console.log('PASS primary, backup, downloads blocked');
+  const warm = await get(master + '&warm=1');
+  assert.equal(warm.status, 200);
+  assert.deepEqual(await warm.json(), { ok: true });
+  const hidden = await get(prefix + 'dz_15?artist=Fixture&duration=240&title=Hidden&warm=1');
+  assert.deepEqual(await hidden.json(), { ok: true, audioId: 'au_G123' });
+  assert.equal((await get(prefix + 'dz_15?artist=Fixture&duration=240&title=Outage&warm=1')).status, 503);
+  assert.equal(
+    (await get(prefix + 'dz_1038552?artist=Alice+in+Chains&duration=256&title=Nutshell&warm=1')).status,
+    404,
+  );
+  console.log('PASS warm results, title fallback, unrelated artist, failed check vs missing audio');
   const chosen = await get(prefix + 'dz_17?artist=Fixture&duration=240&title=Original');
   assert.equal(chosen.status, 307);
   assert.equal(chosen.headers.get('location'), 'https://api.audius.co/v1/tracks/A123/stream');

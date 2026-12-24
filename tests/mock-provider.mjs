@@ -18,6 +18,18 @@ const tracks = [
 globalThis.fetch = (input, init) => {
   const url = new URL(input.url || input);
   if (url.host === 'api.audius.co') {
+    const q = url.searchParams.get('query');
+    if (q?.includes('Outage')) return Promise.resolve(new Response(null, { status: 503 }));
+    if (q === 'Fixture Hidden') return Promise.resolve(Response.json({ data: [] }));
+    if (q === 'Hidden')
+      return Promise.resolve(
+        Response.json({
+          data: [
+            { ...base, id: 'F123', title: 'Hidden', user: { name: 'Different Artist' } },
+            { ...base, id: 'G123', title: 'Hidden' },
+          ],
+        }),
+      );
     const name = url.pathname.split('/').pop();
     return Promise.resolve(
       Response.json({

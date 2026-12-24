@@ -197,7 +197,7 @@ type PlayerState = {
   playTracks: (
     tracks: Track[],
     startIndex?: number,
-    opts?: { shuffle?: boolean; official?: boolean },
+    opts?: { shuffle?: boolean; official?: boolean; details?: string },
   ) => void;
   playTrack: (track: Track) => void;
   enqueueNext: (track: Track) => void;
@@ -300,6 +300,9 @@ export const usePlayer = create<PlayerState>()((set, get) => {
         shufflePos: shuffle ? 0 : 0,
         autoSkipCount: 0,
         ...trackChangePatch(tracks[index], !!opts?.official),
+        ...(opts?.details
+          ? { expanded: true, playing: false, resolvingFull: false, playbackError: opts.details }
+          : {}),
       });
     },
 

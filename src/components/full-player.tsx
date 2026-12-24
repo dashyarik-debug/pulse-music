@@ -142,15 +142,17 @@ export function FullPlayer() {
 
   const statusLabel = !track
     ? ''
-    : track.isLive
-      ? 'Прямой эфир · Радио 24/7'
-      : resolvingFull
-        ? 'Подключение полного трека…'
-        : hasVideoOption && videoViewMode === 'video'
-          ? officialMode
-            ? 'YouTube · Студийная запись'
-            : 'Видео · Оставь плеер открытым'
-          : 'Аудио';
+    : playbackError
+      ? 'Источники записи'
+      : track.isLive
+        ? 'Прямой эфир · Радио 24/7'
+        : resolvingFull
+          ? 'Подключение полного трека…'
+          : hasVideoOption && videoViewMode === 'video'
+            ? officialMode
+              ? 'YouTube · Студийная запись'
+              : 'Видео · Оставь плеер открытым'
+            : 'Аудио';
 
   const handleSaveLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -297,7 +299,13 @@ export function FullPlayer() {
               </button>
               <div className="text-center">
                 <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-white/40">
-                  Сейчас играет
+                  {playbackError
+                    ? 'Воспроизведение остановлено'
+                    : resolvingFull
+                      ? 'Подключение'
+                      : playing
+                        ? 'Сейчас играет'
+                        : 'Пауза'}
                 </p>
                 <p className="mt-0.5 text-[11px] font-semibold text-accent">{statusLabel}</p>
               </div>

@@ -1,7 +1,7 @@
 'use client';
 import { encodeSession, decodeSession, SESSION_KEY } from '@/lib/queue-session';
 import { releaseIds } from '@/lib/releases';
-import { audioSource, playableId } from '@/lib/playback';
+import { audioSource, playableId, query } from '@/lib/playback';
 
 import { fitsDuration, isAlternate } from '@/lib/studio';
 import { useEffect, useRef } from 'react';
@@ -70,16 +70,6 @@ function loadAPI() {
       document.head.appendChild(tag);
     });
   return iframeAPI;
-}
-function query(track: Track) {
-  const params = new URLSearchParams({
-    id: track.id,
-    artist: track.artist,
-    title: track.title,
-    duration: String(track.duration || 0),
-  });
-  if (track.isrc) params.set('isrc', track.isrc);
-  return params;
 }
 function stream(track: Track, extra = '') {
   return (
@@ -203,8 +193,8 @@ export function AudioEngine() {
       pausedWith(
         song && catalog(song)
           ? releaseIds(song).length
-            ? 'Нет прямого аудио. Доступна запись на YouTube.'
-            : 'Прямого аудио нет. Можно проверить YouTube.'
+            ? 'Аудио не запустилось. Можно проверить запись на YouTube.'
+            : 'Аудио не запустилось. Проверь подключение или выбери другой источник.'
           : 'Аудио недоступно. Нажми ▶ для повтора.',
       );
     };
@@ -405,7 +395,7 @@ export function AudioEngine() {
         waitingForNetwork = false;
         if (!changed) s.setPlaybackError(null);
       }
-      if (changed) load(song);
+      if (changed) load(s.playing ? song : undefined);
       if (s.volume !== old.volume) setVolume(s.volume);
       if (s.pendingSeek !== null && s.pendingSeek !== old.pendingSeek) {
         seek(s.pendingSeek);

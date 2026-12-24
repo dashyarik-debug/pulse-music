@@ -1,5 +1,6 @@
 'use client';
 
+import { CatalogCheck, checkCatalog, cancelCheck, wantsLookup } from './catalog-check';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { useLibrary, usePlayer } from '@/store/app';
@@ -43,7 +44,10 @@ export function TrackRow({
 
   const official = releaseIds(track).length > 0;
   const handlePlay = () => {
+    cancelCheck();
     if (onPlay) return onPlay();
+    if (wantsLookup(track) && !(isCurrent && (playing || usePlayer.getState().officialMode)))
+      return void checkCatalog(track, queue ?? [track]);
     if (isCurrent) {
       usePlayer.getState().togglePlay();
     } else if (queue) {
@@ -58,104 +62,107 @@ export function TrackRow({
   };
 
   return (
-    <motion.div
-      role="button"
-      tabIndex={0}
-      onClick={handlePlay}
-      onKeyDown={(e) => {
-        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-          e.preventDefault();
-          handlePlay();
-        }
-      }}
-      whileTap={{ scale: 0.985 }}
-      className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-white/[0.045] active:bg-white/[0.07]"
-    >
-      {typeof showIndex === 'number' ? (
-        <span className="w-6 shrink-0 text-center text-xs font-bold tabular-nums text-white/35">
-          {isCurrent && playing ? <EqBars className="mx-auto h-3.5 w-3.5 text-accent" /> : showIndex}
-        </span>
-      ) : (
-        <div className="relative shrink-0">
-          <ArtImage track={track} className="h-12 w-12 rounded-xl" />
-          {isCurrent && (
-            <div className="absolute inset-0 grid place-items-center rounded-xl bg-black/55">
-              {playing ? (
-                <EqBars className="h-4 w-4 text-accent" />
-              ) : (
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-              )}
-            </div>
-          )}
-        </div>
-      )}
+    <>
+      <motion.div
+        role="button"
+        tabIndex={0}
+        onClick={handlePlay}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            handlePlay();
+          }
+        }}
+        whileTap={{ scale: 0.985 }}
+        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-white/[0.045] active:bg-white/[0.07]"
+      >
+        {typeof showIndex === 'number' ? (
+          <span className="w-6 shrink-0 text-center text-xs font-bold tabular-nums text-white/35">
+            {isCurrent && playing ? <EqBars className="mx-auto h-3.5 w-3.5 text-accent" /> : showIndex}
+          </span>
+        ) : (
+          <div className="relative shrink-0">
+            <ArtImage track={track} className="h-12 w-12 rounded-xl" />
+            {isCurrent && (
+              <div className="absolute inset-0 grid place-items-center rounded-xl bg-black/55">
+                {playing ? (
+                  <EqBars className="h-4 w-4 text-accent" />
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <p
-            className={`truncate text-[15px] font-semibold leading-tight ${isCurrent ? 'text-accent' : 'text-white'}`}
-          >
-            {track.title}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <p
+              className={`truncate text-[15px] font-semibold leading-tight ${isCurrent ? 'text-accent' : 'text-white'}`}
+            >
+              {track.title}
+            </p>
+            {!saved && !track.isFullAudio && !track.directAudioUrl && !track.isLive && (
+              <span
+                className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-white/55"
+                title="Поиск доступной записи при запуске"
+              >
+                Каталог
+              </span>
+            )}
+            {track.explicit && (
+              <span className="shrink-0 rounded bg-white/15 px-1 py-0.5 text-[9px] font-black uppercase leading-none text-white/65">
+                E
+              </span>
+            )}
+            {track.versionLabel && !track.isLive && (
+              <span
+                title={`Студийной записи не найдено — играет версия «${track.versionLabel}»`}
+                className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-extrabold uppercase leading-none text-amber-300"
+              >
+                {track.versionLabel}
+              </span>
+            )}
+            {(saved || track.isFullAudio || track.directAudioUrl) && !track.isLive && (
+              <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase leading-none text-accent">
+                {saved ? 'Офлайн' : 'Аудио'}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-white/45">
+            {track.artistId ? (
+              <Link
+                href={`/artist/${track.artistId}`}
+                onClick={(e) => e.stopPropagation()}
+                className="hover:text-white hover:underline"
+              >
+                {track.artist}
+              </Link>
+            ) : (
+              track.artist
+            )}
+            {track.album && !track.isLive ? <span className="text-white/25"> · {track.album}</span> : null}
           </p>
-          {!official && !saved && !track.isFullAudio && !track.directAudioUrl && !track.isLive && (
-            <span
-              className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-white/55"
-              title="Поиск доступной записи при запуске"
-            >
-              Каталог
-            </span>
-          )}
-          {track.explicit && (
-            <span className="shrink-0 rounded bg-white/15 px-1 py-0.5 text-[9px] font-black uppercase leading-none text-white/65">
-              E
-            </span>
-          )}
-          {track.versionLabel && !track.isLive && (
-            <span
-              title={`Студийной записи не найдено — играет версия «${track.versionLabel}»`}
-              className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-extrabold uppercase leading-none text-amber-300"
-            >
-              {track.versionLabel}
-            </span>
-          )}
-          {(saved || track.isFullAudio || track.directAudioUrl) && !track.isLive && (
-            <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase leading-none text-accent">
-              {saved ? 'Офлайн' : 'Аудио'}
-            </span>
-          )}
         </div>
-        <p className="mt-0.5 truncate text-xs text-white/45">
-          {track.artistId ? (
-            <Link
-              href={`/artist/${track.artistId}`}
-              onClick={(e) => e.stopPropagation()}
-              className="hover:text-white hover:underline"
-            >
-              {track.artist}
-            </Link>
-          ) : (
-            track.artist
-          )}
-          {track.album && !track.isLive ? <span className="text-white/25"> · {track.album}</span> : null}
-        </p>
-      </div>
 
-      {!track.isLive && track.duration > 0 && (
-        <span className="hidden shrink-0 text-xs tabular-nums text-white/35 min-[380px]:block">
-          {formatDuration(track.duration)}
-        </span>
-      )}
+        {!track.isLive && track.duration > 0 && (
+          <span className="hidden shrink-0 text-xs tabular-nums text-white/35 min-[380px]:block">
+            {formatDuration(track.duration)}
+          </span>
+        )}
 
-      <div className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
-        <LikeButton track={track} />
-        {trailing ??
-          (official && !saved && !track.isFullAudio && !track.directAudioUrl ? (
-            <ReleaseControls tracks={queue ?? [track]} selected={track} />
-          ) : (
-            <DownloadButton track={track} />
-          ))}
-      </div>
-    </motion.div>
+        <div className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
+          <LikeButton track={track} />
+          {trailing ??
+            (official && !saved && !track.isFullAudio && !track.directAudioUrl ? (
+              <ReleaseControls tracks={queue ?? [track]} selected={track} />
+            ) : (
+              <DownloadButton track={track} />
+            ))}
+        </div>
+      </motion.div>
+      <CatalogCheck track={track} queue={queue ?? [track]} />
+    </>
   );
 }
 

@@ -1,4 +1,4 @@
-const CACHE = 'pulse-v21';
+const CACHE = 'pulse-v22';
 const NOW_PLAYING_TAG = 'pulse-now-playing';
 const routes = ['/', '/library', '/search', '/radio', '/install'];
 const files = [
