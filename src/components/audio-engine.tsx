@@ -1,5 +1,6 @@
 'use client';
 import { encodeSession, decodeSession, SESSION_KEY } from '@/lib/queue-session';
+import { releaseIds } from '@/lib/releases';
 import { audioSource, playableId } from '@/lib/playback';
 
 import { fitsDuration, isAlternate } from '@/lib/studio';
@@ -35,6 +36,7 @@ declare global {
           events?: {
             onReady?: (e: { target: YTPlayerInstance }) => void;
             onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
+            onAutoplayBlocked?: () => void;
             onError?: (e: { data: number }) => void;
           };
         },
@@ -114,7 +116,7 @@ export function AudioEngine() {
   const video = usePlayer((s) => (s.expanded && s.videoViewMode === 'video' ? s.activeYoutubeId : null));
   const tunnel = useTurbo((s) => s.enabled);
   const next = usePlayer((s) => {
-    if (s.index < 0 || !s.playing || s.repeat === 'one') return;
+    if (s.index < 0 || !s.playing || s.videoViewMode === 'video' || s.repeat === 'one') return;
     const index = s.shuffle
       ? s.shuffleOrder[s.shufflePos + 1]
       : s.index + 1 < s.queue.length
@@ -200,7 +202,9 @@ export function AudioEngine() {
       }
       pausedWith(
         song && catalog(song)
-          ? 'Нет доступной записи. Добавь свой аудиофайл.'
+          ? releaseIds(song).length
+            ? 'Нет прямого аудио. Доступна запись на YouTube.'
+            : 'Прямого аудио нет. Можно проверить YouTube.'
           : 'Аудио недоступно. Нажми ▶ для повтора.',
       );
     };
@@ -250,6 +254,10 @@ export function AudioEngine() {
       ) {
         broken = true;
         pausedWith('Требуется полная студийная версия');
+        return;
+      }
+      if (state().officialMode) {
+        if (!inVideo()) pausedWith('Открой плеер YouTube для продолжения');
         return;
       }
       if (song.youtubeId)
@@ -408,6 +416,11 @@ export function AudioEngine() {
         s.setPlaybackError(null);
       if (!changed && (old.videoViewMode !== s.videoViewMode || old.playing !== s.playing)) {
         const videoMode = inVideo();
+        if (s.videoViewMode === 'video' && !videoMode) {
+          yt.current?.pauseVideo();
+          if (s.playing) s.setPlaying(false);
+          return;
+        }
         if (videoMode || !s.playing) audio.pause();
         if (videoMode) {
           if (s.playing) yt.current?.playVideo();
@@ -416,8 +429,7 @@ export function AudioEngine() {
           lastProgress = Date.now();
           if (broken || audio.error || !sourceReady) {
             if (old.videoViewMode === 'video') {
-              resume = s.currentTime;
-              connect(stream(song, '&retry=1'));
+              load(song, s.currentTime);
             } else {
               load(song, s.currentTime);
               if (!broken) usePlayer.setState({ resolvingFull: true, playbackError: null });
@@ -436,7 +448,7 @@ export function AudioEngine() {
       }
     });
     const check = () => {
-      if (!state().playing || inVideo()) return;
+      if (!state().playing || inVideo() || state().videoViewMode === 'video') return;
       const song = state().currentTrack();
       if (!song) return;
       const delay = Date.now() - lastProgress;
@@ -484,8 +496,8 @@ export function AudioEngine() {
       if (document.hidden) persist();
       else online();
       if (document.hidden && state().videoViewMode === 'video') {
+        yt.current?.pauseVideo();
         state().setPlaying(false);
-        state().setVideoViewMode('cover');
       }
       if (!document.hidden && state().playing && !inVideo()) check();
     };
@@ -628,11 +640,20 @@ export function AudioEngine() {
       position = state().currentTime;
     const fail = () => {
       if (closed || state().activeYoutubeId !== video) return;
-      if (state().tryNextYoutubeCandidate()) return;
+      const s = state();
+      if (s.activeYoutubeIndex + 1 < s.activeYoutubeCandidates.length) {
+        s.tryNextYoutubeCandidate();
+        return;
+      }
+      yt.current?.pauseVideo();
+      pausedWith('Запись не запустилась. Попробуй открыть её в YouTube.');
       state().setVideoViewMode('cover');
     };
     const timer = setInterval(() => {
-      if (closed || !state().playing) return;
+      if (closed || !state().playing) {
+        stamp = Date.now();
+        return;
+      }
       const now = yt.current?.getCurrentTime() || 0;
       const duration = yt.current?.getDuration() || 0;
       if (duration && !fitsDuration(duration, track.duration)) return fail();
@@ -640,34 +661,63 @@ export function AudioEngine() {
         position = now;
         stamp = Date.now();
         state().setTime(now, duration);
-      } else if (Date.now() - stamp > 16000) fail();
+      } else if (Date.now() - stamp > 16000) {
+        if (yt.current) fail();
+        else pausedWith('Нажми ▶ в окне YouTube или открой запись по ссылке');
+      }
     }, 500);
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(video)) {
+      clearInterval(timer);
+      pausedWith('Некорректный адрес YouTube');
+      return;
+    }
+    // Start the visible embed in parallel with the controller. Never depend on
+    // a third-party JavaScript download for the first paint or native controls.
+    const child = document.createElement('iframe');
+    const params = new URLSearchParams({
+      enablejsapi: '1',
+      playsinline: '1',
+      rel: '0',
+      origin: location.origin,
+      start: String(Math.floor(state().currentTime)),
+    });
+    child.title = track.artist + ' — ' + track.title + ' · YouTube';
+    child.width = '100%';
+    child.height = '100%';
+    child.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    child.referrerPolicy = 'strict-origin-when-cross-origin';
+    child.src = 'https://www.youtube.com/embed/' + video + '?' + params;
+    mount.replaceChildren(child);
+    const hideUnmanaged = () => {
+      if (document.hidden && !yt.current && !closed) {
+        state().setPlaying(false);
+        state().setVideoViewMode('cover');
+      }
+    };
+    document.addEventListener('visibilitychange', hideUnmanaged);
     let player: YTPlayerInstance | undefined;
     void loadAPI()
       .then(() => {
         if (closed || !window.YT) return;
-        const child = document.createElement('div');
-        mount.replaceChildren(child);
         player = new window.YT.Player(child, {
           videoId: video,
-          width: '100%',
-          height: '100%',
-          playerVars: {
-            playsinline: 1,
-            start: Math.floor(state().currentTime),
-            origin: location.origin,
-            rel: 0,
-          },
           events: {
             onReady: (e) => {
               if (closed) return;
               yt.current = e.target;
               e.target.setVolume(Math.round(state().volume * 100));
-              if (state().playing) e.target.playVideo();
+              if (state().playing && inVideo()) e.target.playVideo();
+            },
+            onAutoplayBlocked: () => {
+              if (!closed) pausedWith('Нажми ▶ в проигрывателе YouTube');
             },
             onError: fail,
             onStateChange: (e) => {
-              if (closed || !inVideo()) return;
+              if (closed) return;
+              if (!inVideo()) {
+                if (e.data === 1) e.target.pauseVideo();
+                return;
+              }
               if (e.data === 0) {
                 if (state().repeat === 'one') {
                   e.target.seekTo(0, true);
@@ -675,6 +725,8 @@ export function AudioEngine() {
                 } else finish();
               }
               if (e.data === 1) {
+                const duration = e.target.getDuration();
+                if (duration && !fitsDuration(duration, track.duration)) return fail();
                 stamp = Date.now();
                 usePlayer.setState({ playing: true, resolvingFull: false, playbackError: null });
                 if (!recorded) {
@@ -687,9 +739,12 @@ export function AudioEngine() {
           },
         });
       })
-      .catch(fail);
+      .catch(() => {
+        if (!closed) pausedWith('Управляй записью в окне YouTube');
+      });
     return () => {
       closed = true;
+      document.removeEventListener('visibilitychange', hideUnmanaged);
       clearInterval(timer);
       yt.current = null;
       player?.destroy();

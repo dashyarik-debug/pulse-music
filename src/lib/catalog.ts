@@ -1,4 +1,5 @@
 import 'server-only';
+import { studioPublication } from './studio';
 import { masterFor } from './masters';
 import { desc, eq, ilike, or, inArray, notInArray } from 'drizzle-orm';
 import { db } from '@/db';
@@ -6,7 +7,14 @@ import { trackResolutions, uploadedTracks } from '@/db/schema';
 import { FEATURED_ARTIST_IDS } from './genres';
 import { matchOpenTrack, searchAudiusTracks } from './audius';
 import { extractYoutubeVideoId } from './ss-youtube';
-import { isAlternate, fitsDuration, stripEditionSuffix, studioScore } from './studio';
+import {
+  exactAlbumQuery,
+  exactSongQuery,
+  isAlternate,
+  fitsDuration,
+  stripEditionSuffix,
+  studioScore,
+} from './studio';
 import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Track } from './types';
 
 // ———————————————————————— Anti-Cover & Original-Studio-First Engine ————————————————————————
@@ -528,7 +536,7 @@ export async function searchUnifiedCatalog(
     originalsOnly,
   }).slice(0, 35);
 
-  const tracks = await attachSavedResolutions(mergedStudio);
+  const resolved = attachSavedResolutions(mergedStudio);
 
   const artists: ArtistSummary[] =
     dzArtistsRes.status === 'fulfilled'
@@ -571,12 +579,28 @@ export async function searchUnifiedCatalog(
       known.add(key);
     }
   const rank = (a: AlbumSummary) =>
+    Number(exactAlbumQuery(q, a)) * 5 +
     Number(norm(a.artist + ' ' + a.title) === norm(q)) * 2 +
     Number(norm(a.title) === norm(q)) -
     Number(a.title.endsWith('+') && !q.endsWith('+')) * 0.2;
   albums.sort((a, b) => rank(b) - rank(a));
+  // The text search often returns a deluxe reissue in popularity order.
+  // When the whole query names one album, use its own ordered track list.
+  const album = albums.find((a) => exactAlbumQuery(q, a));
+  const exact = album ? await within(getAlbumDetail(album.id), 2200, null) : null;
+  let tracks = await resolved;
+  if (exact?.tracks.length) tracks = exact.tracks;
+  const exactTitles = tracks.filter((t) => exactSongQuery(q, t));
+  if (exactTitles.length && !album && originalsOnly) tracks = exactTitles;
   const rawIndie = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
-  const indieTracks = filterAndRankOriginals(rawIndie, { query: q, originalsOnly }).slice(0, 15);
+  const indieTracks = filterAndRankOriginals(rawIndie, { query: q, originalsOnly })
+    .filter(
+      (t) =>
+        !originalsOnly ||
+        !(exactTitles.length || album) ||
+        tracks.some((track) => matchOpenTrack(track, [t])),
+    )
+    .slice(0, 15);
 
   const matched = tracks.map((track) => {
     if (track.isFullAudio || track.directAudioUrl) return track;
@@ -585,7 +609,8 @@ export async function searchUnifiedCatalog(
       ? { ...track, isFullAudio: true, audioId: source.id, downloadable: source.downloadable }
       : track;
   });
-  return { tracks: matched, artists, albums, indieTracks };
+  const attached = new Set(matched.map((t) => t.audioId));
+  return { tracks: matched, artists, albums, indieTracks: indieTracks.filter((t) => !attached.has(t.id)) };
 }
 
 // ———————————————————————— Universal Full-Length Track Resolver (Zero 30s Previews) ————————————————————————
@@ -619,7 +644,8 @@ type YTVideoRenderer = {
  */
 export type YoutubeCandidate = { videoId: string; videoTitle: string; channel: string; score: number };
 
-async function searchYoutubeFullTrackCandidates(params: {
+export async function searchYoutubeFullTrackCandidates(params: {
+  recordingOnly?: boolean;
   artist: string;
   title: string;
   duration?: number;
@@ -662,6 +688,8 @@ async function searchYoutubeFullTrackCandidates(params: {
     const vchan = (v.ownerText?.runs ?? []).map((r) => r.text ?? '').join('');
     const vdur = parseDurationString(v.lengthText?.simpleText);
 
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(v.videoId) || (params.recordingOnly && !studioPublication(vtitle, vchan)))
+      return;
     const score = studioScore({ artist, title, duration }, vtitle, vchan, vdur) - queryIndex;
     if (score < 0) return;
     const prev = scored.get(v.videoId);

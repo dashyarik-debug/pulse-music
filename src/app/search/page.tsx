@@ -1,5 +1,7 @@
 'use client';
-import { canonical, isAlternate } from '@/lib/studio';
+import { ReleaseControls } from '@/components/release-controls';
+import { releaseIds } from '@/lib/releases';
+import { canonical, isAlternate, exactAlbumQuery } from '@/lib/studio';
 import { clientTimeout } from '@/lib/client-timeout';
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
@@ -115,6 +117,11 @@ function SearchInner() {
   }, [debounced, originalsOnly, runSearch]);
 
   const idle = !debounced;
+  const playable = data
+    ? [...data.tracks.filter((t) => t.isFullAudio || !!t.directAudioUrl), ...data.indieTracks]
+    : [];
+  const releases = data?.tracks.filter((t) => releaseIds(t).length) ?? [];
+  const primaryAlbum = data?.albums.find((a) => exactAlbumQuery(debounced, a));
   const totalFound = data
     ? data.tracks.length +
       data.artists.length +
@@ -187,10 +194,11 @@ function SearchInner() {
             {(
               [
                 { id: 'all', label: 'Все' },
-                { id: 'tracks', label: `Оригиналы${data ? ` · ${data.tracks.length}` : ''}` },
+                { id: 'indie', label: 'Аудио · ' + playable.length },
+                { id: 'tracks', label: `Треки${data ? ` · ${data.tracks.length}` : ''}` },
                 { id: 'artists', label: `Артисты${data ? ` · ${data.artists.length}` : ''}` },
                 { id: 'albums', label: `Альбомы${data ? ` · ${data.albums.length}` : ''}` },
-                { id: 'indie', label: `Аудио${data ? ` · ${data.indieTracks.length}` : ''}` },
+
                 { id: 'radio', label: `Радио${data ? ` · ${data.radio.length}` : ''}` },
               ] as const
             ).map((t) => (
@@ -313,6 +321,43 @@ function SearchInner() {
               </div>
             ) : data && totalFound > 0 ? (
               <div className="space-y-6">
+                {tab === 'all' && primaryAlbum && (
+                  <Link
+                    className="block rounded-2xl p-4 bg-accent/10 hover:bg-accent/15"
+                    href={'/album/' + primaryAlbum.id}
+                  >
+                    <span className="text-xs font-semibold text-accent">Открыть альбом</span>
+                    <p className="font-bold">
+                      {primaryAlbum.artist} · {primaryAlbum.title}
+                    </p>
+                  </Link>
+                )}
+                {(tab === 'all' || tab === 'indie') && playable.length > 0 && (
+                  <section>
+                    <h2 className="mb-1.5 text-sm font-bold text-accent">
+                      Доступно в аудиоплеере · {playable.length}
+                    </h2>
+                    <div className="-mx-2">
+                      {(tab === 'all' ? playable.slice(0, 6) : playable).map((t, i) => (
+                        <TrackRow key={t.id} track={t} queue={playable} index={i} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {tab === 'indie' && !playable.length && (
+                  <p className="text-sm text-white/65">
+                    Открытых полных аудиозаписей по этому запросу нет. Проверь раздел «Все».
+                  </p>
+                )}
+                {(tab === 'all' || tab === 'tracks') && releases.length > 0 && (
+                  <section className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-bold">Студийные записи на YouTube</h2>
+                      <p className="text-xs text-white/60">Воспроизведение в открытом плеере</p>
+                    </div>
+                    <ReleaseControls tracks={releases} />
+                  </section>
+                )}
                 {/* Artists */}
                 {(tab === 'all' || tab === 'artists') && data.artists.length > 0 && (
                   <section>
@@ -347,36 +392,31 @@ function SearchInner() {
                   </section>
                 )}
 
-                {/* Original Studio Tracks */}
-                {(tab === 'all' || tab === 'indie') && data.indieTracks.length > 0 && (
-                  <section>
-                    <h2 className="mb-1.5 text-xs font-bold uppercase tracking-[0.18em] text-white/45">
-                      Слушать на Audius ({data.indieTracks.length})
-                    </h2>
-                    <div className="-mx-2">
-                      {(tab === 'all' ? data.indieTracks.slice(0, 6) : data.indieTracks).map((t, i) => (
-                        <TrackRow key={`${t.id}-${i}`} track={t} queue={data.indieTracks} index={i} />
-                      ))}
-                    </div>
-                  </section>
-                )}
-
                 {/* Live Radio matches */}
-                {(tab === 'all' || tab === 'tracks') && data.tracks.length > 0 && (
-                  <section>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-white/45">
-                        Треки ({data.tracks.length})
-                      </h2>
-                      {loading && <span className="text-[11px] text-accent">обновляю…</span>}
-                    </div>
-                    <div className="-mx-2">
-                      {(tab === 'all' ? data.tracks.slice(0, 15) : data.tracks).map((t, i) => (
-                        <TrackRow key={`${t.id}-${i}`} track={t} queue={data.tracks} index={i} />
-                      ))}
-                    </div>
-                  </section>
-                )}
+                {(tab === 'all' || tab === 'tracks') &&
+                  data.tracks.some((t) => tab !== 'all' || !playable.includes(t)) && (
+                    <section>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-white/45">
+                          Треки ({data.tracks.length})
+                        </h2>
+                        {loading && <span className="text-[11px] text-accent">обновляю…</span>}
+                      </div>
+                      <div className="-mx-2">
+                        {(tab === 'all'
+                          ? data.tracks.filter((t) => !playable.includes(t)).slice(0, 20)
+                          : data.tracks
+                        ).map((t, i) => (
+                          <TrackRow
+                            key={`${t.id}-${i}`}
+                            track={t}
+                            queue={data.tracks}
+                            index={data.tracks.indexOf(t)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
 
                 {/* Studio Albums */}
                 {(tab === 'all' || tab === 'albums') && data.albums.length > 0 && (

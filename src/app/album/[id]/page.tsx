@@ -2,8 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Disc3 } from 'lucide-react';
 import { getAlbumDetail } from '@/lib/catalog';
-import { TrackRow } from '@/components/track-row';
-import { CollectionPlayButtons } from '@/components/collection-play-buttons';
+import { AlbumMusic } from '@/components/album-music';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +28,9 @@ export default async function AlbumPage({ params }: { params: Promise<{ id: stri
         </Link>
         <div className="min-w-0">
           <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-accent">Студийный альбом</p>
-          <h1 className="truncate font-display text-lg font-bold leading-tight tracking-tight text-white">{album.title}</h1>
+          <h1 className="truncate font-display text-lg font-bold leading-tight tracking-tight text-white">
+            {album.title}
+          </h1>
         </div>
       </header>
 
@@ -37,7 +38,11 @@ export default async function AlbumPage({ params }: { params: Promise<{ id: stri
         <div className="w-56 overflow-hidden rounded-[26px] shadow-2xl shadow-black/70 ring-1 ring-white/10">
           {album.coverLarge || album.cover ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={album.coverLarge ?? album.cover} alt={album.title} className="aspect-square w-full object-cover" />
+            <img
+              src={album.coverLarge ?? album.cover}
+              alt={album.title}
+              className="aspect-square w-full object-cover"
+            />
           ) : (
             <div className="grid aspect-square w-full place-items-center bg-white/[0.06]">
               <Disc3 size={48} className="text-white/30" />
@@ -53,21 +58,13 @@ export default async function AlbumPage({ params }: { params: Promise<{ id: stri
           ) : (
             album.artist
           )}
-          {album.releaseDate ? <span className="text-white/40"> · {album.releaseDate.slice(0, 4)}</span> : null}
+          {album.releaseDate ? (
+            <span className="text-white/40"> · {album.releaseDate.slice(0, 4)}</span>
+          ) : null}
           <span className="text-white/40"> · {tracks.length} трек(ов)</span>
         </p>
-        <div className="mt-4">
-          <CollectionPlayButtons tracks={tracks} />
-        </div>
       </div>
-
-      <section className="pt-6">
-        <div className="-mx-2">
-          {tracks.map((t, i) => (
-            <TrackRow key={t.id} track={t} queue={tracks} index={i} showIndex={i + 1} />
-          ))}
-        </div>
-      </section>
+      <AlbumMusic tracks={tracks} />
     </div>
   );
 }

@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { trackResolutions } from '@/db/schema';
-import { extractYoutubeId, resolveOfficialFullTrack } from '@/lib/catalog';
+import { releaseIds } from '@/lib/releases';
+import {
+  extractYoutubeId,
+  resolveOfficialFullTrack,
+  searchYoutubeFullTrackCandidates,
+  within,
+} from '@/lib/catalog';
 
 export const maxDuration = 100;
 export const dynamic = 'force-dynamic';
@@ -20,21 +26,39 @@ export async function GET(req: NextRequest) {
     !title ||
     title.length > 250 ||
     artist.length > 200 ||
+    !Number.isFinite(duration) ||
     duration <= 35 ||
     duration > 1800
   ) {
     return NextResponse.json(
       { youtubeId: null, youtubeCandidates: [], directAudioUrl: null, source: 'invalid', versionLabel: null },
-      { status: 400 }
+      { status: 400 },
     );
   }
 
+  if (sp.get('mode') === 'recording') {
+    const known = releaseIds({ id: trackId, title, artist, duration });
+    const ids = known.length
+      ? known
+      : (
+          await within(
+            searchYoutubeFullTrackCandidates({ artist, title, duration, recordingOnly: true }),
+            8500,
+            [],
+          )
+        ).map((t) => t.videoId);
+    return NextResponse.json(
+      { youtubeCandidates: ids },
+      { status: ids.length ? 200 : 404, headers: { 'Cache-Control': 'private, no-store' } },
+    );
+  }
   const result = await resolveOfficialFullTrack({ trackId, artist, title, duration, isrc });
   return NextResponse.json(result);
 }
 
 export async function POST(req: NextRequest) {
-  if (!process.env.DATABASE_URL) return Response.json({ error: 'База данных не подключена' }, { status: 503 });
+  if (!process.env.DATABASE_URL)
+    return Response.json({ error: 'База данных не подключена' }, { status: 503 });
   try {
     const body = (await req.json()) as {
       trackId?: string;
@@ -73,7 +97,7 @@ export async function POST(req: NextRequest) {
           error:
             'Укажи ссылку на YouTube (youtube.com / youtu.be) или прямую ссылку на полный аудиофайл (MP3/M4A/FLAC)',
         },
-        { status: 400 }
+        { status: 400 },
       );
     }
 

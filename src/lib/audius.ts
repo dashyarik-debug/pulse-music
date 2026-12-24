@@ -1,7 +1,7 @@
 import 'server-only';
 import type { Track } from './types';
 import { canDownload, openStream, type Permissions } from './access';
-import { fitsDuration, isAlternate, studioScore, stripEditionSuffix } from './studio';
+import { fitsDuration, isAlternate, sameRecording, stripEditionSuffix } from './studio';
 
 type Entry = Permissions & {
   id: string;
@@ -78,7 +78,7 @@ export async function searchAudiusTracks(q: string, limit = 20) {
 }
 export async function openRotation() {
   const items = await request<Entry[]>('trending?limit=40', 60);
-  const tracks = items.filter(valid).slice(0, 12);
+  const tracks = items.filter(valid).slice(0, 32);
   const streams: Record<string, string> = {};
   for (const t of tracks) {
     // Short-lived playback URLs must never enter the library, SQL or a service-worker cache.
@@ -88,16 +88,7 @@ export async function openRotation() {
   return { tracks: tracks.map(mapTrack), streams };
 }
 export function matchOpenTrack(song: Pick<Track, 'title' | 'artist' | 'duration' | 'isrc'>, items: Track[]) {
-  return items.find((t) => {
-    if (
-      t.source !== 'audius' ||
-      !fitsDuration(t.duration, song.duration) ||
-      isAlternate(song.title, song.artist, t.title, t.artist)
-    )
-      return false;
-    if (song.isrc && t.isrc) return song.isrc.toUpperCase() === t.isrc.toUpperCase();
-    return studioScore(song, t.title, t.artist, t.duration) >= 0;
-  });
+  return items.find((t) => t.source === 'audius' && sameRecording(song, t));
 }
 export async function findOpenTrack(song: Pick<Track, 'title' | 'artist' | 'duration' | 'isrc'>) {
   const tracks = await searchAudiusTracks(song.artist + ' ' + stripEditionSuffix(song.title)).catch(() => []);

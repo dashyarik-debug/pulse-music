@@ -1,5 +1,7 @@
 'use client';
 
+import { releaseIds } from '@/lib/releases';
+import { ReleaseControls } from './release-controls';
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -79,12 +81,13 @@ export function FullPlayer() {
   const activeYoutubeId = usePlayer((s) => s.activeYoutubeId);
   const activeYoutubeCandidates = usePlayer((s) => s.activeYoutubeCandidates);
   const resolvingFull = usePlayer((s) => s.resolvingFull);
+  const officialMode = usePlayer((s) => s.officialMode);
   const videoViewMode = usePlayer((s) => s.videoViewMode);
   const playbackError = usePlayer((s) => s.playbackError);
 
   const [findingClip, setFindingClip] = useState(false);
   const localCopy = useLibrary((s) => !!track && !!s.downloads[track.id]);
-  const findClip = async () => {
+  const findClip = async (recording = false) => {
     if (!track || findingClip) return;
     const nonce = usePlayer.getState().streamNonce;
     setFindingClip(true);
@@ -95,16 +98,31 @@ export function FullPlayer() {
         artist: track.artist,
         duration: String(track.duration),
       });
+      if (recording) params.set('mode', 'recording');
       const r = await fetch('/api/resolve?' + params, { signal: AbortSignal.timeout(14000) });
       const data = await r.json();
       const player = usePlayer.getState();
-      if (player.streamNonce !== nonce) return;
+      if (player.streamNonce !== nonce || !player.expanded || document.hidden) return;
       if (!r.ok || !data.youtubeCandidates?.length) throw new Error();
+      if (recording) {
+        player.playTracks(
+          [{ ...track, youtubeId: data.youtubeCandidates[0], youtubeCandidates: data.youtubeCandidates }],
+          0,
+          { official: true, shuffle: false },
+        );
+        return;
+      }
       player.setYoutubeResolution(data.youtubeCandidates);
       usePlayer.setState({ videoViewMode: 'video', playbackError: null, playing: true, resolvingFull: true });
     } catch {
       if (usePlayer.getState().streamNonce === nonce)
-        usePlayer.getState().setPlaybackError('Видео не найдено. Добавь свой аудиофайл.');
+        usePlayer
+          .getState()
+          .setPlaybackError(
+            recording
+              ? 'Студийная запись на YouTube не найдена.'
+              : 'Видео не найдено. Добавь свой аудиофайл.',
+          );
     } finally {
       setFindingClip(false);
     }
@@ -127,7 +145,9 @@ export function FullPlayer() {
       : resolvingFull
         ? 'Подключение полного трека…'
         : hasVideoOption && videoViewMode === 'video'
-          ? 'Видео · Оставь плеер открытым'
+          ? officialMode
+            ? 'YouTube · Студийная запись'
+            : 'Видео · Оставь плеер открытым'
           : 'Аудио';
 
   const handleSaveLink = async (e: React.FormEvent) => {
@@ -299,6 +319,18 @@ export function FullPlayer() {
                     id="video-slot"
                     className="aspect-video min-h-[200px] w-full overflow-hidden rounded-2xl bg-black/40 ring-1 ring-white/10"
                   />
+                  <p className="mt-2 text-center text-xs text-white/65">
+                    При сворачивании запись приостановится ·{' '}
+                    <a
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={'https://www.youtube.com/watch?v=' + activeYoutubeId}
+                      className="text-accent underline"
+                      onClick={() => usePlayer.getState().setPlaying(false)}
+                    >
+                      Открыть в YouTube
+                    </a>
+                  </p>
                 </div>
               ) : (
                 <motion.div
@@ -319,18 +351,33 @@ export function FullPlayer() {
               {/* Cover (Background Native Audio) / Video Clip view switch */}
               {!track.isLive && (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {videoViewMode === 'cover' && <ReleaseControls tracks={queue} selected={track} />}
+                  {!officialMode &&
+                    !tunnelOn &&
+                    videoViewMode === 'cover' &&
+                    !releaseIds(track).length &&
+                    /^(it|dz)_/.test(track.id) && (
+                      <button
+                        type="button"
+                        disabled={findingClip}
+                        onClick={() => findClip(true)}
+                        className="rounded-full bg-accent/10 px-3 py-2 text-xs font-bold text-accent"
+                      >
+                        {findingClip ? 'Поиск…' : 'Студийная запись · YouTube'}
+                      </button>
+                    )}
                   {!hasVideoOption && !tunnelOn && /^(it|dz)_/.test(track.id) && (
                     <button
                       type="button"
                       disabled={findingClip}
-                      onClick={findClip}
+                      onClick={() => findClip()}
                       className="flex items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs text-white/75"
                     >
                       <Tv size={13} />
                       {findingClip ? 'Поиск…' : 'Найти клип'}
                     </button>
                   )}
-                  {hasVideoOption && (
+                  {hasVideoOption && !officialMode && (
                     <div className="inline-flex rounded-full border border-white/10 bg-white/[0.06] p-0.5 text-xs">
                       <button
                         type="button"
@@ -391,7 +438,7 @@ export function FullPlayer() {
               {playbackError && (
                 <p className="mt-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-center text-xs font-semibold text-amber-200">
                   {playbackError}
-                  {!track.isLive && !showAttach && (
+                  {!track.isLive && videoViewMode !== 'video' && !showAttach && (
                     <button
                       type="button"
                       className="block mx-auto py-2 underline"
@@ -475,7 +522,7 @@ export function FullPlayer() {
                   <button
                     key={`${t.id}-${i}`}
                     type="button"
-                    onClick={() => usePlayer.getState().playTracks(queue, i)}
+                    onClick={() => usePlayer.getState().playTracks(queue, i, { official: officialMode })}
                     className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white/5 ${
                       i === index ? 'opacity-40' : ''
                     }`}

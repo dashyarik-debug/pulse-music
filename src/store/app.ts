@@ -113,7 +113,10 @@ export const useLibrary = create<LibraryState>()(
       clearHistory: () => set({ history: {} }),
       addRecentSearch: (q) =>
         set((s) => ({
-          recentSearches: [q, ...s.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8),
+          recentSearches: [q, ...s.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(
+            0,
+            8,
+          ),
         })),
       clearRecentSearches: () => set({ recentSearches: [] }),
     }),
@@ -127,8 +130,8 @@ export const useLibrary = create<LibraryState>()(
         history: s.history,
         recentSearches: s.recentSearches,
       }),
-    }
-  )
+    },
+  ),
 );
 
 // ————————————————————————— Player (ephemeral, 100% Full-Track) —————————————————————————
@@ -163,6 +166,7 @@ function buildShuffleOrder(length: number, first: number): number[] {
 }
 
 type PlayerState = {
+  officialMode: boolean;
   queue: Track[];
   index: number;
   /** Fisher-Yates permutation of queue indices used while shuffle is ON (prevents repeats!) */
@@ -189,7 +193,11 @@ type PlayerState = {
   dlErrors: Record<string, string>;
   dlNotice: DownloadNotice | null;
   currentTrack: () => Track | undefined;
-  playTracks: (tracks: Track[], startIndex?: number, opts?: { shuffle?: boolean }) => void;
+  playTracks: (
+    tracks: Track[],
+    startIndex?: number,
+    opts?: { shuffle?: boolean; official?: boolean },
+  ) => void;
   playTrack: (track: Track) => void;
   enqueueNext: (track: Track) => void;
   appendToQueue: (tracks: Track[]) => void;
@@ -223,7 +231,9 @@ type PlayerState = {
 
 export const usePlayer = create<PlayerState>()((set, get) => {
   /** Shared state patch applied whenever the current track changes. */
-  const trackChangePatch = (chosen: Track | undefined) => {
+  const trackChangePatch = (chosen: Track | undefined, requested = get().officialMode) => {
+    const officialMode = Boolean(requested && chosen?.youtubeId && chosen.youtubeCandidates?.length);
+
     return {
       currentTime: 0,
       duration: chosen?.duration ?? 0,
@@ -231,15 +241,18 @@ export const usePlayer = create<PlayerState>()((set, get) => {
       pendingSeek: null,
       playbackError: null,
       resolvingFull: true,
-      videoViewMode: 'cover' as const,
+      officialMode,
+      ...(officialMode ? { expanded: true } : {}),
+      videoViewMode: (officialMode ? 'video' : 'cover') as VideoViewMode,
       streamNonce: get().streamNonce + 1,
-      activeYoutubeCandidates: [],
+      activeYoutubeCandidates: officialMode ? chosen!.youtubeCandidates! : [],
       activeYoutubeIndex: 0,
-      activeYoutubeId: null,
+      activeYoutubeId: officialMode ? chosen!.youtubeId! : null,
     };
   };
 
   return {
+    officialMode: false,
     queue: [],
     index: -1,
     shuffleOrder: [],
@@ -284,7 +297,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
         shuffleOrder,
         shufflePos: shuffle ? 0 : 0,
         autoSkipCount: 0,
-        ...trackChangePatch(tracks[index]),
+        ...trackChangePatch(tracks[index], !!opts?.official),
       });
     },
 
@@ -439,6 +452,9 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     setExpanded: (v) =>
       set((s) => ({
         expanded: v,
+        ...(!v && s.videoViewMode === 'video'
+          ? { playing: false, officialMode: false, resolvingFull: false }
+          : {}),
         videoViewMode: v ? s.videoViewMode : 'cover',
       })),
     setVolume: (v) => set({ volume: Math.min(1, Math.max(0, v)) }),
@@ -453,7 +469,8 @@ export const usePlayer = create<PlayerState>()((set, get) => {
         };
       }),
 
-    cycleRepeat: () => set((s) => ({ repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off' })),
+    cycleRepeat: () =>
+      set((s) => ({ repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off' })),
 
     setActiveYoutubeId: (vid) =>
       set({
@@ -482,7 +499,8 @@ export const usePlayer = create<PlayerState>()((set, get) => {
     },
 
     setResolvingFull: (v) => set({ resolvingFull: v }),
-    setVideoViewMode: (mode) => set({ videoViewMode: mode }),
+    setVideoViewMode: (mode) =>
+      set({ videoViewMode: mode, ...(mode === 'cover' ? { officialMode: false } : {}) }),
     setPlaybackError: (msg) => set({ playbackError: msg }),
     resetAutoSkip: () => set({ autoSkipCount: 0 }),
     updateTrackInQueue: (id, patch) =>
@@ -499,6 +517,9 @@ export const usePlayer = create<PlayerState>()((set, get) => {
 
     stop: () =>
       set({
+        officialMode: false,
+        videoViewMode: 'cover',
+        resolvingFull: false,
         queue: [],
         index: -1,
         shuffleOrder: [],

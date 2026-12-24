@@ -54,6 +54,7 @@ export default function HomePage() {
         .sort((a, b) => b.savedAt - a.savedAt)
         .map((d) => d.track)
     : [];
+  const [showAll, setShowAll] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const [russiaTop, setRussiaTop] = useState<Track[] | null>(null);
   const [globalTop, setGlobalTop] = useState<Track[] | null>(null);
@@ -176,6 +177,26 @@ export default function HomePage() {
         <InstallBanner />
       </div>
       <ResumeCard />
+      {!disconnected && (
+        <div className="no-scrollbar flex gap-2 overflow-x-auto pt-4">
+          {[
+            ['The Neighbourhood · ultraSOUND', '855293632'],
+            ['Alice in Chains · Jar of Flies', '113578'],
+            ['Alice in Chains · Dirt', '1399089'],
+            ['The Neighbourhood · ultraSOUND+', '908697682'],
+            ['Alice in Chains · Facelift', '1434830'],
+          ].map(([name, id]) => (
+            <Link
+              className="rounded-full shrink-0 border border-white/10 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+              key={name}
+              prefetch={false}
+              href={'/album/dz_' + id}
+            >
+              {name}
+            </Link>
+          ))}
+        </div>
+      )}
       {disconnected && (
         <p role="status" className="mt-4 text-sm text-accent">
           Без сети · Доступно на устройстве {offlineTracks.length}
@@ -276,10 +297,20 @@ export default function HomePage() {
         <section className="pt-6">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-lg font-bold tracking-tight">Слушать сейчас</h2>
-            <span className="text-xs font-medium text-accent">Audius</span>
+            {rotation.length > 6 ? (
+              <button
+                type="button"
+                className="text-xs font-bold text-accent py-2"
+                onClick={() => setShowAll((v) => !v)}
+              >
+                {showAll ? 'Свернуть' : 'Все ' + rotation.length + ' · Audius'}
+              </button>
+            ) : (
+              <span className="text-xs font-medium text-accent">Audius</span>
+            )}
           </div>
           <div className="-mx-2">
-            {rotation.slice(1, 6).map((t, i) => (
+            {rotation.slice(1, showAll ? rotation.length : 6).map((t, i) => (
               <TrackRow key={t.id} track={t} queue={rotation} index={i + 1} />
             ))}
           </div>

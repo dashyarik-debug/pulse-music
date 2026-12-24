@@ -46,6 +46,10 @@ try {
     feed.tracks.map((t) => t.id),
     ['au_A123', 'au_B123'],
   );
+  const released = await get(
+    '/api/resolve?mode=recording&id=dz_3652303972&artist=The%20Neighbourhood&title=Hula%20Girl&duration=244',
+  );
+  assert.equal((await released.json()).youtubeCandidates[0], '4Jq0ChdhGk4');
   const prefix = '/api/stream/';
   const master = prefix + 'it_23?artist=Fixture&duration=217&title=Song';
   assert.equal((await get(master)).headers.get('location'), 'https://audio.example.org/a.mp3');

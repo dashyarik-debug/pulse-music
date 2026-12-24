@@ -6,6 +6,8 @@ import { useLibrary, usePlayer } from '@/store/app';
 import { formatDuration } from '@/lib/format';
 import { ArtImage } from './art-image';
 import { LikeButton } from './like-button';
+import { ReleaseControls } from './release-controls';
+import { releaseIds } from '@/lib/releases';
 import { DownloadButton } from './download-button';
 import type { Track } from '@/lib/types';
 
@@ -39,12 +41,17 @@ export function TrackRow({
   const saved = useLibrary((s) => Boolean(s.downloads[track.id]));
   const playing = usePlayer((s) => s.playing);
 
+  const official = releaseIds(track).length > 0;
   const handlePlay = () => {
     if (onPlay) return onPlay();
     if (isCurrent) {
       usePlayer.getState().togglePlay();
     } else if (queue) {
-      usePlayer.getState().playTracks(queue, index ?? queue.findIndex((t) => t.id === track.id));
+      const downloads = useLibrary.getState().downloads;
+      const available = queue.filter((t) => t.isFullAudio || t.directAudioUrl || t.isLive || downloads[t.id]);
+      const at = available.findIndex((t) => t.id === track.id);
+      if (at >= 0) usePlayer.getState().playTracks(available, at);
+      else usePlayer.getState().playTracks(queue, index ?? queue.findIndex((t) => t.id === track.id));
     } else {
       usePlayer.getState().playTrack(track);
     }
@@ -90,7 +97,7 @@ export function TrackRow({
           >
             {track.title}
           </p>
-          {!saved && !track.isFullAudio && !track.directAudioUrl && !track.isLive && (
+          {!official && !saved && !track.isFullAudio && !track.directAudioUrl && !track.isLive && (
             <span
               className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-white/55"
               title="Поиск доступной записи при запуске"
@@ -141,7 +148,12 @@ export function TrackRow({
 
       <div className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
         <LikeButton track={track} />
-        {trailing ?? <DownloadButton track={track} />}
+        {trailing ??
+          (official && !saved && !track.isFullAudio && !track.directAudioUrl ? (
+            <ReleaseControls tracks={queue ?? [track]} selected={track} />
+          ) : (
+            <DownloadButton track={track} />
+          ))}
       </div>
     </motion.div>
   );
