@@ -167,6 +167,7 @@ function buildShuffleOrder(length: number, first: number): number[] {
 
 type PlayerState = {
   officialMode: boolean;
+  restrictedEmbeds: Record<string, boolean>;
   queue: Track[];
   index: number;
   /** Fisher-Yates permutation of queue indices used while shuffle is ON (prevents repeats!) */
@@ -252,6 +253,7 @@ export const usePlayer = create<PlayerState>()((set, get) => {
   };
 
   return {
+    restrictedEmbeds: {},
     officialMode: false,
     queue: [],
     index: -1,

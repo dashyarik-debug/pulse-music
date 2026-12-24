@@ -7,9 +7,31 @@ import type { Track } from '@/lib/types';
 
 export function ReleaseControls({ tracks, selected }: { tracks: Track[]; selected?: Track }) {
   const tunnel = useTurbo((s) => s.enabled);
+  const blocked = usePlayer((s) => s.restrictedEmbeds);
   if (tunnel) return null;
-  const queue = releaseQueue(tracks);
+  const releases = releaseQueue(tracks);
+  const requested = selected ? releases.find((t) => t.id === selected.id) : undefined;
+  const queue = releases.flatMap((t) => {
+    const ids = t.youtubeCandidates.filter((id) => !blocked[id]);
+    return ids.length ? [{ ...t, youtubeId: ids[0], youtubeCandidates: ids }] : [];
+  });
   const index = selected ? queue.findIndex((t) => t.id === selected.id) : 0;
+  if (requested && index < 0)
+    return (
+      <a
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => {
+          e.stopPropagation();
+          usePlayer.getState().setPlaying(false);
+        }}
+        href={'https://www.youtube.com/watch?v=' + requested.youtubeId}
+        aria-label={'Открыть в YouTube · ' + requested.title}
+        className="rounded-full bg-accent/10 text-accent text-xs font-bold py-2.5 px-2"
+      >
+        YouTube ↗
+      </a>
+    );
   if (index < 0 || !queue.length) return null;
   return (
     <button

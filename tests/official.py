@@ -64,6 +64,15 @@ with sync_playwright() as pw:
     page.wait_for_function("!document.querySelector('#video-slot iframe')")
     assert page.evaluate("document.querySelector('audio').paused")
     assert not [x for x in calls if '/api/stream/' in x or '/api/resolve' in x or 'onrender' in x]
+    page.get_by_role('button',name='Открыть студийную запись «OMG» в плеере YouTube').first.click()
+    page.wait_for_function("testPlayer.active && testPlayer.id==='_LcKRDJFS9U'")
+    page.evaluate('testPlayer.options.events.onError({data:150})')
+    page.get_by_text('YouTube не разрешает встроенное',exact=False).first.wait_for()
+    page.get_by_label('Свернуть плеер').click()
+    page.wait_for_function("!document.querySelector('[role=dialog]')")
+    link=page.get_by_role('link',name='Открыть в YouTube · OMG')
+    assert link.get_attribute('href')=='https://www.youtube.com/watch?v=_LcKRDJFS9U'
+    print('PASS 150 yields an external link and removes blocked song from embedded queue')
     assert not errors,errors
     print('PASS explicit YouTube, visible frame, auto next, pause on hide, no audio leak or Render')
     browser.close()

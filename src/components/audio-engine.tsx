@@ -638,17 +638,28 @@ export function AudioEngine() {
       recorded = false;
     let stamp = Date.now(),
       position = state().currentTime;
-    const fail = () => {
+    const fail = (code?: number) => {
       if (closed || state().activeYoutubeId !== video) return;
+      if (code === 101 || code === 150) {
+        usePlayer.setState((s) => ({ restrictedEmbeds: { ...s.restrictedEmbeds, [video]: true } }));
+      }
       const s = state();
       if (s.activeYoutubeIndex + 1 < s.activeYoutubeCandidates.length) {
         s.tryNextYoutubeCandidate();
         return;
       }
       yt.current?.pauseVideo();
-      pausedWith('Запись не запустилась. Попробуй открыть её в YouTube.');
+      pausedWith(
+        s.restrictedEmbeds[video]
+          ? 'YouTube не разрешает встроенное воспроизведение этой записи.'
+          : 'Запись не запустилась. Попробуй открыть её в YouTube.',
+      );
       state().setVideoViewMode('cover');
     };
+    if (state().restrictedEmbeds[video]) {
+      fail(150);
+      return;
+    }
     const timer = setInterval(() => {
       if (closed || !state().playing) {
         stamp = Date.now();
@@ -711,7 +722,7 @@ export function AudioEngine() {
             onAutoplayBlocked: () => {
               if (!closed) pausedWith('Нажми ▶ в проигрывателе YouTube');
             },
-            onError: fail,
+            onError: (event) => fail(event.data),
             onStateChange: (e) => {
               if (closed) return;
               if (!inVideo()) {

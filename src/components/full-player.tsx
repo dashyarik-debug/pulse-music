@@ -79,6 +79,8 @@ export function FullPlayer() {
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const activeYoutubeId = usePlayer((s) => s.activeYoutubeId);
+  const blocked = usePlayer((s) => s.restrictedEmbeds);
+  const candidateIndex = usePlayer((s) => s.activeYoutubeIndex);
   const activeYoutubeCandidates = usePlayer((s) => s.activeYoutubeCandidates);
   const resolvingFull = usePlayer((s) => s.resolvingFull);
   const officialMode = usePlayer((s) => s.officialMode);
@@ -136,7 +138,7 @@ export function FullPlayer() {
 
   const tunnelOn = useTurbo((s) => s.enabled);
   // Clip mode loads youtube.com directly — hide it entirely while the VPN tunnel is active
-  const hasVideoOption = Boolean(activeYoutubeId) && !track?.isLive && !tunnelOn;
+  const hasVideoOption = Boolean(activeYoutubeId && !blocked[activeYoutubeId]) && !track?.isLive && !tunnelOn;
 
   const statusLabel = !track
     ? ''
@@ -351,7 +353,10 @@ export function FullPlayer() {
               {/* Cover (Background Native Audio) / Video Clip view switch */}
               {!track.isLive && (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                  {videoViewMode === 'cover' && <ReleaseControls tracks={queue} selected={track} />}
+                  {videoViewMode === 'cover' &&
+                    !(activeYoutubeId && blocked[activeYoutubeId] && playbackError) && (
+                      <ReleaseControls tracks={queue} selected={track} />
+                    )}
                   {!officialMode &&
                     !tunnelOn &&
                     videoViewMode === 'cover' &&
@@ -366,7 +371,7 @@ export function FullPlayer() {
                         {findingClip ? 'Поиск…' : 'Студийная запись · YouTube'}
                       </button>
                     )}
-                  {!hasVideoOption && !tunnelOn && /^(it|dz)_/.test(track.id) && (
+                  {!activeYoutubeId && !tunnelOn && /^(it|dz)_/.test(track.id) && (
                     <button
                       type="button"
                       disabled={findingClip}
@@ -411,16 +416,19 @@ export function FullPlayer() {
                     </div>
                   )}
 
-                  {hasVideoOption && videoViewMode === 'video' && activeYoutubeCandidates.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => usePlayer.getState().tryNextYoutubeCandidate()}
-                      title="Переключить на альтернативный клип"
-                      className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-semibold text-white/75 hover:border-accent/50 hover:text-white"
-                    >
-                      <RefreshCw size={11} className="text-accent" /> Другой клип
-                    </button>
-                  )}
+                  {hasVideoOption &&
+                    videoViewMode === 'video' &&
+                    candidateIndex + 1 < activeYoutubeCandidates.length && (
+                      <button
+                        type="button"
+                        onClick={() => usePlayer.getState().tryNextYoutubeCandidate()}
+                        title="Переключить источник"
+                        className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-semibold text-white/75 hover:border-accent/50 hover:text-white"
+                      >
+                        <RefreshCw size={11} className="text-accent" />{' '}
+                        {officialMode ? 'Другая публикация' : 'Другой клип'}
+                      </button>
+                    )}
 
                   <button
                     type="button"
@@ -447,9 +455,9 @@ export function FullPlayer() {
                       Добавить свой файл
                     </button>
                   )}
-                  {hasVideoOption && activeYoutubeId && /^[\w-]{11}$/.test(activeYoutubeId) && (
+                  {!tunnelOn && activeYoutubeId && /^[\w-]{11}$/.test(activeYoutubeId) && (
                     <a
-                      className="ml-1 inline-block py-1 underline underline-offset-2"
+                      className="block mx-auto my-2 w-fit rounded-full bg-accent px-4 py-2 text-black"
                       href={`https://www.youtube.com/watch?v=${activeYoutubeId}`}
                       target="_blank"
                       rel="noopener noreferrer"
